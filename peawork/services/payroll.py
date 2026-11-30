@@ -16,6 +16,7 @@ from ..models import (
     CompensationComponent,
     Employee,
     EmployeeBenefit,
+    EmployeeLoan,
     LegalEntity,
     Organization,
     PayComponent,
@@ -32,8 +33,11 @@ from ..domain import (
     BenefitCoverageTier,
     BenefitType,
     DependentRelationship,
+    EmployeeLoanStatus,
+    EmployeeLoanType,
     PayComponentType,
     PayrollFrequency,
+    PayrollRunKind,
     PayrollStatus,
     StatutoryRuleType,
 )
@@ -449,15 +453,39 @@ def create_payroll_run(
 
     run_name = data.get("name") or next_payroll_number(db, org_id)
     run_currency = fx_service.normalize_code(data.get("currency") or "INR", "currency")
+    # Off-cycle runs are created by the loan disbursement flow; regular runs keep
+    # the one-run-per-period uniqueness check.
+    try:
+        run_kind = PayrollRunKind(data.get("kind") or PayrollRunKind.REGULAR.value)
+    except ValueError as exc:
+        raise ValidationError("kind must be 'regular' or 'off_cycle'") from exc
+    run_loan_id = data.get("loan_id")
+
+    period_start = _as_date(data["period_start"])
+    period_end = _as_date(data["period_end"])
+    stmt = select(PayrollRun.id).where(
+        PayrollRun.org_id == org_id,
+        PayrollRun.period_start == period_start,
+        PayrollRun.period_end == period_end,
+    )
+    if run_kind != PayrollRunKind.OFF_CYCLE:
+        if db.scalar(stmt):
+            raise ConflictError("A payroll run already exists for this period")
+    if run_loan_id is not None and run_kind == PayrollRunKind.OFF_CYCLE:
+        if db.scalar(stmt.where(PayrollRun.loan_id == UUID(run_loan_id))):
+            raise ConflictError(f"A payroll run already exists for loan {run_loan_id}")
+
     run = PayrollRun(
         org_id=org_id,
         name=run_name,
-        period_start=_as_date(data["period_start"]),
-        period_end=_as_date(data["period_end"]),
+        period_start=period_start,
+        period_end=period_end,
         pay_date=_as_date(data.get("pay_date")) if data.get("pay_date") else None,
         frequency=data.get("frequency", PayrollFrequency.MONTHLY),
         currency=run_currency,
         status=PayrollStatus.DRAFT,
+        kind=run_kind,
+        loan_id=run_loan_id,
         notes=data.get("notes"),
     )
     db.add(run)
@@ -642,24 +670,60 @@ def generate_payslips(
     if run.status != PayrollStatus.DRAFT:
         raise ValidationError("Only draft payroll runs may be processed")
 
-    # Get employees in org
-    employee_ids = db.scalars(
-        select(Employee.id).where(Employee.org_id == org_id)
-    ).all()
+    # Determine employees to process: regular runs iterate all employees; off-cycle runs are tied to a loan
+    employees_to_process: list[tuple[UUID, EmployeeLoan | None]] = []
+    if run.kind == PayrollRunKind.OFF_CYCLE:
+        loan = None
+        if run.loan_id:
+            loan = db.get(EmployeeLoan, run.loan_id)
+            if loan is None or loan.org_id != org_id:
+                raise ValidationError("Loan not found for this organisation")
+            employees_to_process.append((loan.employee_id, loan))
+    else:
+        employee_ids = db.scalars(
+            select(Employee.id).where(Employee.org_id == org_id)
+        ).all()
+        for eid in employee_ids:
+            employees_to_process.append((eid, None))
 
     payslips: list[Payslip] = []
-    for employee_id in employee_ids:
-        gross, total_deductions, line_dicts, fx_quote = _compute_employee_payslip(
-            db,
-            org_id,
-            employee_id,
-            as_of=run.period_end,
-            period_start=run.period_start,
-            target_currency=run.currency,
-        )
-        if not line_dicts:
-            # Skip employees without any payable lines
-            continue
+    for employee_id, loan in employees_to_process:
+        if loan is not None:
+            # Off-cycle run with linked loan: payout is the disbursed amount
+            gross = Decimal(str(loan.disbursed_amount))
+            total_deductions = Decimal("0")
+            lines = [
+                {
+                    "component_id": None,
+                    "component_name": f"{loan.loan_type.value.title()} disbursement",
+                    "component_type": PayComponentType.EARNING,
+                    "amount": gross,
+                }
+            ]
+            # Resolve FX rate from loan's currency to run's currency
+            source = fx_service.normalize_code(loan.currency or "INR")
+            fx_quote = fx_service.resolve_rate(
+                db, org_id, source, fx_service.normalize_code(run.currency), run.period_end
+            )
+            if fx_quote.source != "identity":
+                lines = [
+                    {**line, "amount": money(line["amount"] * fx_quote.rate)} for line in lines
+                ]
+                gross = money(gross * fx_quote.rate)
+            source_currency = fx_quote.base
+            fx_rate = fx_quote.rate if fx_quote and fx_quote.source != "identity" else None
+        else:
+            gross, total_deductions, line_dicts, fx_quote = _compute_employee_payslip(
+                db,
+                org_id,
+                employee_id,
+                as_of=run.period_end,
+                period_start=run.period_start,
+                target_currency=run.currency,
+            )
+            lines = line_dicts
+            source_currency = fx_quote.base if fx_quote else "INR"
+            fx_rate = fx_quote.rate if fx_quote and fx_quote.source != "identity" else None
 
         payslip = Payslip(
             org_id=org_id,
@@ -668,15 +732,15 @@ def generate_payslips(
             gross_pay=gross,
             total_deductions=total_deductions,
             net_pay=gross - total_deductions,
-            source_currency=fx_quote.base if fx_quote else "INR",
-            fx_rate=fx_quote.rate if fx_quote and fx_quote.source != "identity" else None,
+            source_currency=source_currency,
+            fx_rate=fx_rate,
             bank_account_last4=None,
             paid_at=None,
         )
         db.add(payslip)
         db.flush()
 
-        for line_dict in line_dicts:
+        for line_dict in lines:
             line = PayslipLine(
                 payslip_id=payslip.id,
                 component_id=line_dict["component_id"],
@@ -687,7 +751,6 @@ def generate_payslips(
                 unit=None,
             )
             db.add(line)
-
         payslips.append(payslip)
 
     # Update run status to processing
@@ -717,23 +780,50 @@ def preview_payroll_run(
     if not run or run.org_id != org_id:
         raise NotFoundError("Payroll run not found")
 
-    employee_ids = db.scalars(
-        select(Employee.id).where(Employee.org_id == org_id)
-    ).all()
+    # Determine employees to process: regular runs iterate all employees; off-cycle runs are tied to a loan
+    employees_to_process: list[tuple[UUID, EmployeeLoan | None]] = []
+    if run.kind == PayrollRunKind.OFF_CYCLE:
+        loan = None
+        if run.loan_id:
+            loan = db.get(EmployeeLoan, run.loan_id)
+            if loan is None or loan.org_id != org_id:
+                raise ValidationError("Loan not found for this organisation")
+            employees_to_process.append((loan.employee_id, loan))
+    else:
+        employee_ids = db.scalars(
+            select(Employee.id).where(Employee.org_id == org_id)
+        ).all()
+        for eid in employee_ids:
+            employees_to_process.append((eid, None))
 
     employees: list[dict] = []
     total_gross = Decimal("0")
     total_deductions = Decimal("0")
-    for employee_id in employee_ids:
-        gross, deductions, line_dicts, fx_quote = _compute_employee_payslip(
-            db,
-            org_id,
-            employee_id,
-            as_of=run.period_end,
-            period_start=run.period_start,
-            target_currency=run.currency,
-        )
-        if not line_dicts:
+    for employee_id, loan in employees_to_process:
+        if loan is not None:
+            gross = Decimal(str(loan.disbursed_amount))
+            deductions = Decimal("0")
+            lines = []
+            source_currency = fx_service.normalize_code(loan.currency or "INR")
+            fx_quote = fx_service.resolve_rate(
+                db, org_id, source_currency, fx_service.normalize_code(run.currency), run.period_end
+            )
+            fx_rate = fx_quote.rate if fx_quote and fx_quote.source != "identity" else None
+            fx_path = list(fx_quote.path) if fx_quote and fx_quote.source != "identity" else None
+        else:
+            gross, deductions, line_dicts, fx_quote = _compute_employee_payslip(
+                db,
+                org_id,
+                employee_id,
+                as_of=run.period_end,
+                period_start=run.period_start,
+                target_currency=run.currency,
+            )
+            source_currency = fx_quote.base if fx_quote else "INR"
+            fx_rate = fx_quote.rate if fx_quote and fx_quote.source != "identity" else None
+            fx_path = list(fx_quote.path) if fx_quote and fx_quote.source != "identity" else None
+            lines = line_dicts
+        if not lines:
             continue
         total_gross += gross
         total_deductions += deductions

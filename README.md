@@ -65,6 +65,13 @@ using effective-dated FX rates (direct, inverse or cross paths) recorded per
 organisation via `/api/v2/fx`; previews and payslips retain the source currency
 and applied rate.
 
+Employee loans and salary advances support off-cycle disbursement runs that pay
+out the disbursed amount in a single payslip. The `/api/v1/loans` API manages the
+loan lifecycle: create, list, disburse (creates an off-cycle run), and record
+repayments. Outstanding balances persist across runs and can be queried via the
+API. See [`/api/v1/loans`](/api/v1/loans) for details.
+
+
 ### Windows desktop launcher
 
 `install.bat` now installs v2 dependencies, applies migrations, creates a

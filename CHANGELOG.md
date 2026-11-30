@@ -21,6 +21,11 @@
 - Added organisation-scoped, effective-dated FX rates with inverse and two-hop
   cross-rate resolution, audited admin API (`/api/v2/fx`) and multi-currency
   payroll previews/payslips that record source currency and applied rate.
+- Added employee loans and salary advances with off-cycle disbursement runs,
+  org-scoped CRUD, repayment tracking, and `PayrollRun.kind` (`regular` /
+  `off_cycle`). Disbursement creates an off-cycle run whose payslip records the
+  disbursed amount; repayments reduce the outstanding balance. Admin API
+  endpoints `/api/v1/loans`, `/api/v1/loans/{id}/disburse`, `/api/v1/loans/{id}/repay`.
 
 ## 2.2.0 - Full HRMS module expansion
 - Added 27 declarative, org-scoped modules covering ATS, onboarding, assets,

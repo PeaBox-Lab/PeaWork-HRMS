@@ -39,6 +39,8 @@ from .domain import (
     DependentRelationship,
     BenefitCoverageTier,
     DocumentCategory,
+    EmployeeLoanStatus,
+    EmployeeLoanType,
     EmployeeStatus,
     EmploymentType,
     ExitType,
@@ -53,6 +55,7 @@ from .domain import (
     NotificationKind,
     PayComponentType,
     PayrollFrequency,
+    PayrollRunKind,
     PayrollStatus,
     Role,
     SeparationStatus,
@@ -955,6 +958,9 @@ class PayrollRun(TimestampMixin, Base):
         enum_col(PayrollFrequency), default=PayrollFrequency.MONTHLY, nullable=False
     )
     currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
+    kind: Mapped[PayrollRunKind] = mapped_column(
+        enum_col(PayrollRunKind), default=PayrollRunKind.REGULAR, nullable=False
+    )
     status: Mapped[PayrollStatus] = mapped_column(
         enum_col(PayrollStatus), default=PayrollStatus.DRAFT, nullable=False
     )
@@ -971,6 +977,9 @@ class PayrollRun(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="SET NULL")
     )
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    loan_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("employee_loans.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class ExchangeRate(TimestampMixin, Base):
@@ -1003,6 +1012,44 @@ class ExchangeRate(TimestampMixin, Base):
     effective_date: Mapped[date] = mapped_column(Date, nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
     source: Mapped[str | None] = mapped_column(String(80))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class EmployeeLoan(TimestampMixin, Base):
+    """An employee loan or salary advance and its repayment state."""
+
+    __tablename__ = "employee_loans"
+    __table_args__ = (
+        Index("ix_employee_loans_org_employee", "org_id", "employee_id"),
+        Index("ix_employee_loans_org_status", "org_id", "status"),
+    )
+
+    id: Mapped[UUID] = uuid_pk()
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    loan_type: Mapped[EmployeeLoanType] = mapped_column(
+        enum_col(EmployeeLoanType), default=EmployeeLoanType.LOAN, nullable=False
+    )
+    status: Mapped[EmployeeLoanStatus] = mapped_column(
+        enum_col(EmployeeLoanStatus), default=EmployeeLoanStatus.DRAFT, nullable=False
+    )
+    principal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    disbursed_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), nullable=False
+    )
+    disbursed_at: Mapped[date | None] = mapped_column(Date)
+    outstanding_balance: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), nullable=False
+    )
+    currency: Mapped[str] = mapped_column(
+        String(3), default="INR", server_default="INR", nullable=False
+    )
+    monthly_repayment: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    next_repayment_due: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str | None] = mapped_column(Text)
 
 
