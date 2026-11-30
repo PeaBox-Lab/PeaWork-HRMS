@@ -1,4 +1,8 @@
-"""Golden-case tests for the per-country payroll engines (UK, Germany)."""
+"""Golden-case tests for the per-country payroll engines.
+
+Covers the UK, German and US dedicated engines plus the region-pack preview
+engine used by the remaining top-10 economies.
+"""
 
 from __future__ import annotations
 
@@ -365,7 +369,7 @@ def test_country_rules_are_loaded_per_jurisdiction(client):
         org_id = db.scalar(select(Organization.id).limit(1))
         admin = db.scalar(select(User).where(User.email == ADMIN_EMAIL))
 
-        for country in ("GB", "DE"):
+        for country in ("GB", "DE", "US"):
             for template in reference_rule_templates(country):
                 payroll_service.create_statutory_rule_version(
                     db, org_id=org_id, actor=admin, data=template
@@ -395,6 +399,19 @@ def test_country_rules_are_loaded_per_jurisdiction(client):
         )
         assert result_de.engine == "de_lohnsteuer"
         assert "lohnsteuer" in {item["rule_type"] for item in items_de}
+
+        items_us, result_us = payroll_service.country_statutory_items(
+            db,
+            org_id,
+            country="US",
+            gross=Decimal("5000"),
+            as_of=date(2026, 11, 30),
+            pay_frequency="monthly",
+            currency="USD",
+        )
+        assert result_us.engine == "us_federal"
+        assert "federal_income_tax" in {item["rule_type"] for item in items_us}
+        assert "futa" in {item["rule_type"] for item in items_us}
 
 
 def test_employee_country_drives_engine_selection(client):
@@ -448,7 +465,13 @@ def test_country_metadata_exposes_engine_and_reference_rules(client):
 
     engines = client.get("/api/v1/metadata/payroll-engines", headers=headers)
     assert engines.status_code == 200, engines.text
-    assert {item["engine"] for item in engines.json()} >= {"gb_paye", "de_lohnsteuer"}
+    assert {item["engine"] for item in engines.json()} >= {
+        "gb_paye",
+        "de_lohnsteuer",
+        "us_federal",
+        "region_pack",
+        "generic",
+    }
 
     gb = client.get("/api/v1/metadata/countries/GB", headers=headers)
     assert gb.status_code == 200, gb.text
@@ -462,3 +485,146 @@ def test_country_metadata_exposes_engine_and_reference_rules(client):
     india = client.get("/api/v1/metadata/countries/IN", headers=headers)
     assert india.status_code == 200
     assert india.json()["payroll_engine"]["implemented"] is True
+
+
+def test_us_engine_golden_payslip():
+    assert get_payroll_engine("US").country_code == "US"
+    result = compute_country_payroll(
+        country_code="US",
+        gross=Decimal("5000"),
+        currency="USD",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=_rules("US"),
+    )
+    assert result.engine == "us_federal"
+    assert result.warnings == ()
+    federal = _line(result, "federal_income_tax")
+    social = _line(result, "social_security")
+    medicare = _line(result, "medicare")
+    futa = _line(result, "futa")
+    suta = _line(result, "suta")
+    # Annual 60,000 less 15,000 standard deduction = 45,000 taxable:
+    # 10% * 11,925 + 12% * 33,075 = 5,161.50, spread over 12 periods.
+    assert federal.employee_amount == Decimal("430.13")
+    assert federal.category == "tax"
+    assert social.employee_amount == Decimal("310.00")
+    assert social.employer_amount == Decimal("310.00")
+    assert medicare.employee_amount == Decimal("72.50")
+    assert futa.employer_amount == Decimal("3.50")
+    assert suta.employer_amount == Decimal("31.50")
+    assert result.employee_total == Decimal("812.63")
+    assert result.employer_total == Decimal("417.50")
+
+
+def test_us_fica_ceiling_floor_and_withholding_allowances():
+    rules = _rules("US")
+    result = compute_country_payroll(
+        country_code="US",
+        gross=Decimal("20000"),
+        currency="USD",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=rules,
+    )
+    # Annual 240,000: Social Security is capped, additional Medicare applies
+    # only to wages above 200,000, and FUTA/SUTA stay capped at 7,000.
+    assert _line(result, "social_security").employer_amount == Decimal("953.25")
+    assert _line(result, "additional_medicare").employee_amount == Decimal("30.00")
+    assert _line(result, "additional_medicare").employer_amount == Decimal("0.00")
+    assert _line(result, "futa").employer_amount == Decimal("3.50")
+
+    for rule in rules:
+        if rule.rule_type == "income_tax":
+            rule.rates["dependents"] = 2
+            rule.rates["dependent_amount"] = "4000"
+    with_dependents = compute_country_payroll(
+        country_code="US",
+        gross=Decimal("5000"),
+        currency="USD",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=rules,
+    )
+    baseline = compute_country_payroll(
+        country_code="US",
+        gross=Decimal("5000"),
+        currency="USD",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=_rules("US"),
+    )
+    assert _line(with_dependents, "federal_income_tax").employee_amount < _line(
+        baseline, "federal_income_tax"
+    ).employee_amount
+
+
+def test_us_filings_include_quarterly_and_annual_documents():
+    result, documents = filings_for(
+        country_code="US",
+        gross=Decimal("5000"),
+        as_of=date(2026, 11, 30),
+        rules=_rules("US"),
+        currency="USD",
+        pay_frequency="monthly",
+        employee_id="EMP-US-1",
+    )
+    assert [document.doc_type for document in documents] == ["941"]
+    submission = submission_for_filing(get_payroll_engine("US"), documents[0])
+    assert submission.method == "POST"
+    assert "efs" in submission.url
+    assert submission.body["quarter"] == 4
+
+    _, year_end = filings_for(
+        country_code="US",
+        gross=Decimal("5000"),
+        as_of=date(2026, 12, 31),
+        rules=_rules("US"),
+        currency="USD",
+    )
+    assert {"941", "W-2", "940"} <= {document.doc_type for document in year_end}
+
+    _, leaver = filings_for(
+        country_code="US",
+        gross=Decimal("5000"),
+        as_of=date(2026, 5, 15),
+        rules=_rules("US"),
+        currency="USD",
+        status="termination",
+    )
+    assert {document.doc_type for document in leaver} == {"W-2", "940"}
+
+
+def test_region_pack_engine_previews_and_configured_rules_win():
+    assert get_payroll_engine("CN").country_code == "CN"
+    assert get_payroll_engine("IN").country_code == "*"
+    preview = compute_country_payroll(
+        country_code="CN",
+        gross=Decimal("10000"),
+        currency="CNY",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=[],
+    )
+    assert preview.engine == "region_pack"
+    assert _line(preview, "income_tax").employee_amount == Decimal("790.00")
+    assert _line(preview, "pension").employee_amount == Decimal("800.00")
+    assert _line(preview, "housing_fund").employer_amount == Decimal("700.00")
+    assert any("simplified" in warning for warning in preview.warnings)
+
+    configured = compute_country_payroll(
+        country_code="CN",
+        gross=Decimal("10000"),
+        currency="CNY",
+        pay_frequency="monthly",
+        as_of=date(2026, 11, 30),
+        rules=[
+            StatutoryRule(
+                rule_type="pf",
+                country_code="CN",
+                rates={"employee_rate": "12", "employer_rate": "12", "wage_ceiling": "15000"},
+            )
+        ],
+    )
+    assert [line.code for line in configured.lines] == ["pf"]
+    assert configured.warnings == ()

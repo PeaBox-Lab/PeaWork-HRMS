@@ -54,6 +54,12 @@ France, Russia, Italy and Brazil cover payroll bands, social contributions,
 statutory leave and generated public holidays. Browse `/regions` or query
 `/api/v2/regions`; see [`docs/REGION_PACKS_2026.md`](docs/REGION_PACKS_2026.md).
 
+Payroll is selected per employee country: dedicated engines handle UK PAYE/NI,
+German Lohnsteuer/social insurance, US federal withholding/FICA/FUTA/SUTA and
+India's configured PF/ESI/PT/TDS rules. The remaining top-10 economies use a
+clearly-labelled pack-backed preview until reviewed statutory rule versions are
+configured. See [`docs/PAYROLL_ENGINES_2026.md`](docs/PAYROLL_ENGINES_2026.md).
+
 ### Windows desktop launcher
 
 `install.bat` now installs v2 dependencies, applies migrations, creates a

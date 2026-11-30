@@ -253,6 +253,8 @@ class StatutoryRuleType(StrEnum):
     INCOME_TAX = "income_tax"
     SOCIAL_SECURITY = "social_security"
     PENSION = "pension"
+    FUTA = "futa"
+    SUTA = "suta"
 
 
 class CheckInStatus(StrEnum):

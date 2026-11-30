@@ -12,6 +12,12 @@
   are usable for employee country, benefits and payroll metadata.
 - Added a Region pack card to Admin → Settings with country editing.
 - Added `docs/REGION_PACKS_2026.md` describing scope, usage and limitations.
+- Added a dedicated US federal payroll engine: withholding, FICA components
+  with ceilings/floors, FUTA/SUTA rules and 941/940/W-2 filing descriptions.
+- Added pack-backed payroll previews for CN, JP, FR, RU, IT and BR; configured
+  statutory rules take precedence.
+- Added `docs/PAYROLL_ENGINES_2026.md` covering engine selection, rule types and
+  filing limitations.
 
 ## 2.2.0 - Full HRMS module expansion
 - Added 27 declarative, org-scoped modules covering ATS, onboarding, assets,

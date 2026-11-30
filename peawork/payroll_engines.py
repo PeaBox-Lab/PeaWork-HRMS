@@ -67,6 +67,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from .domain import StatutoryRuleType
 from .localization import get_country_profile, normalize_country
+from .regions import REGION_CODES, get_region, payroll_components, social_contribution_lines
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -89,6 +90,8 @@ STATUTORY_LABELS: dict[StatutoryRuleType, str] = {
     StatutoryRuleType.INCOME_TAX: "Income Tax",
     StatutoryRuleType.SOCIAL_SECURITY: "Social Security",
     StatutoryRuleType.PENSION: "Pension",
+    StatutoryRuleType.FUTA: "Federal Unemployment Tax",
+    StatutoryRuleType.SUTA: "State Unemployment Tax",
 }
 
 
@@ -511,6 +514,97 @@ def german_duevent_filings(
     ]
 
 
+def united_states_filings(
+    *,
+    context: PayrollContext,
+    result: PayrollResult,
+    employee_id: str | None,
+    status: str = "active",
+) -> list[FilingDocument]:
+    """Reference quarterly 941, annual 940 and W-2 filing descriptions."""
+    employee_tax = sum(
+        (line.employee_amount for line in result.lines if line.category == "tax"), ZERO
+    )
+    employee_fica = sum(
+        (
+            line.employee_amount
+            for line in result.lines
+            if line.code in {"social_security", "medicare", "additional_medicare"}
+        ),
+        ZERO,
+    )
+    employer_fica = sum((line.employer_amount for line in result.lines), ZERO)
+    documents: list[FilingDocument] = []
+    period_end = context.period_end
+    quarter = ((period_end.month - 1) // 3) + 1 if period_end else None
+    if status != "termination" and quarter:
+        documents.append(
+            FilingDocument(
+                doc_type="941",
+                country_code="US",
+                period_start=context.period_start,
+                period_end=period_end,
+                payload={
+                    "employee_id": employee_id,
+                    "tax_year": context.tax_year,
+                    "quarter": quarter,
+                    "gross_wages": money(context.gross),
+                    "federal_income_tax_withheld": money(employee_tax),
+                    "fica_employee": money(employee_fica),
+                    "fica_employer": money(employer_fica),
+                },
+                notes="Employer's Quarterly Federal Tax Return; totals are per payslip in the period.",
+            )
+        )
+    if status == "termination" or (period_end is not None and period_end.month == 12):
+        documents.append(
+            FilingDocument(
+                doc_type="W-2",
+                country_code="US",
+                period_start=context.period_start,
+                period_end=period_end,
+                payload={
+                    "employee_id": employee_id,
+                    "tax_year": context.tax_year,
+                    "wages": money(context.gross),
+                    "federal_income_tax_withheld": money(employee_tax),
+                    "social_security_wages": money(context.gross),
+                    "social_security_tax": money(
+                        employee_amount_of(result, "social_security")
+                    ),
+                    "medicare_wages": money(context.gross),
+                    "medicare_tax": money(employee_amount_of(result, "medicare")),
+                },
+                notes="Wage and Tax Statement; annual totals require a year-to-date ledger, not one payslip.",
+            )
+        )
+        documents.append(
+            FilingDocument(
+                doc_type="940",
+                country_code="US",
+                period_start=date(context.tax_year, 1, 1),
+                period_end=period_end or date(context.tax_year, 12, 31),
+                payload={
+                    "tax_year": context.tax_year,
+                    "futa_employer_tax": money(
+                        sum(
+                            (line.employer_amount for line in result.lines if line.code == "futa"),
+                            ZERO,
+                        )
+                    ),
+                    "suta_employer_tax": money(
+                        sum(
+                            (line.employer_amount for line in result.lines if line.code == "suta"),
+                            ZERO,
+                        )
+                    ),
+                },
+                notes="Annual FUTA return; credit reduction states and state experience rates are not modelled.",
+            )
+        )
+    return documents
+
+
 def filings_for(
     *,
     country_code: str,
@@ -905,12 +999,269 @@ class GermanyEngine:
         }
 
 
+def _rule_by_type(context: PayrollContext, rule_type: str) -> StatutoryRule | None:
+    for rule in context.rules:
+        if rule.rule_type == rule_type:
+            return rule
+    return None
+
+
+class UnitedStatesEngine:
+    """US federal withholding, FICA, FUTA and state unemployment tax.
+
+    Federal income tax uses configured single-filer bands with a standard
+    deduction and optional dependent amount. FICA components support annual
+    ceilings (Social Security) and floors (Additional Medicare). FUTA/SUTA are
+    employer-only taxes with wage ceilings. State income tax and W-4 credits
+    remain configurable as extra rules and fall through to generic items.
+    """
+
+    country_code = "US"
+    name = "US federal payroll"
+    consumed_rule_types = frozenset(
+        {
+            StatutoryRuleType.INCOME_TAX.value,
+            StatutoryRuleType.SOCIAL_SECURITY.value,
+            StatutoryRuleType.FUTA.value,
+            StatutoryRuleType.SUTA.value,
+        }
+    )
+
+    def compute(self, context: PayrollContext) -> PayrollResult:
+        lines: list[PayrollLine] = []
+        warnings: list[str] = []
+        annual = context.annual_gross
+
+        tax_rule = context.rule(StatutoryRuleType.INCOME_TAX)
+        if tax_rule is None:
+            warnings.append(
+                "No US income_tax rule configured; federal withholding not calculated."
+            )
+        else:
+            rates = tax_rule.rates or {}
+            dependents = int(_dec(rates.get("dependents")))
+            deduction = _dec(rates.get("standard_deduction")) + (
+                _dec(rates.get("dependent_amount")) * dependents
+            )
+            taxable = max(ZERO, annual - deduction)
+            annual_tax = progressive_tax(taxable, list(rates.get("bands") or []))
+            period_tax = money(annual_tax / context.periods)
+            if period_tax > 0:
+                lines.append(
+                    PayrollLine(
+                        code="federal_income_tax",
+                        name=str(rates.get("label") or "Federal Income Tax"),
+                        category="tax",
+                        employee_amount=period_tax,
+                        employer_amount=ZERO,
+                        base=context.gross,
+                    )
+                )
+
+        fica_rule = context.rule(StatutoryRuleType.SOCIAL_SECURITY)
+        if fica_rule is None:
+            warnings.append("No US social_security rule configured; FICA not calculated.")
+        else:
+            rates = fica_rule.rates or {}
+            for component in rates.get("components") or []:
+                ceiling = _dec(component.get("ceiling"))
+                floor = _dec(component.get("floor"))
+                base = annual
+                if ceiling > 0:
+                    base = min(base, ceiling)
+                if floor > 0:
+                    base = max(ZERO, base - floor)
+                employee = money(
+                    base
+                    * _dec(component.get("employee_rate"))
+                    / Decimal("100")
+                    / context.periods
+                )
+                employer = money(
+                    base
+                    * _dec(component.get("employer_rate"))
+                    / Decimal("100")
+                    / context.periods
+                )
+                if employee == 0 and employer == 0:
+                    continue
+                lines.append(
+                    PayrollLine(
+                        code=str(component.get("code") or "social_security"),
+                        name=str(component.get("name") or rates.get("label") or "FICA"),
+                        category="contribution",
+                        employee_amount=employee,
+                        employer_amount=employer,
+                        base=context.gross,
+                    )
+                )
+
+        for rule_type, code, label in (
+            (StatutoryRuleType.FUTA.value, "futa", "Federal Unemployment Tax"),
+            (StatutoryRuleType.SUTA.value, "suta", "State Unemployment Tax"),
+        ):
+            rule = _rule_by_type(context, rule_type)
+            if rule is None:
+                continue
+            rates = rule.rates or {}
+            ceiling = _dec(rates.get("wage_ceiling"))
+            base = min(annual, ceiling) if ceiling > 0 else annual
+            employee = money(
+                base * _dec(rates.get("employee_rate")) / Decimal("100") / context.periods
+            )
+            employer = money(
+                base * _dec(rates.get("employer_rate")) / Decimal("100") / context.periods
+            )
+            if employee == 0 and employer == 0:
+                continue
+            lines.append(
+                PayrollLine(
+                    code=code,
+                    name=str(rates.get("label") or label),
+                    category="contribution",
+                    employee_amount=employee,
+                    employer_amount=employer,
+                    base=context.gross,
+                )
+            )
+
+        lines.extend(
+            generic_items(context.leftover_rules(self.consumed_rule_types), context.gross)
+        )
+        return PayrollResult(
+            country_code=context.country_code,
+            engine="us_federal",
+            lines=tuple(lines),
+            warnings=tuple(warnings),
+        )
+
+    def filing_documents(self, context, result, *, employee_id=None, status="active"):
+        if self.country_code != "US":
+            return []
+        return united_states_filings(
+            context=context, result=result, employee_id=employee_id, status=status
+        )
+
+    def submission(self, filing: FilingDocument) -> FilingSubmission:
+        if filing.doc_type in {"941", "940"}:
+            return FilingSubmission(
+                country_code="US",
+                doc_type=filing.doc_type,
+                method="POST",
+                url="https://www.efs.us.gov/efile",
+                body=dict(filing.payload),
+                notes=(
+                    "IRS EFTPS/EFS filing skeleton. Live submission needs an IRS "
+                    "e-file account, EIN and authorised official signature; pending setup."
+                ),
+            )
+        return FilingSubmission(
+            country_code="US",
+            doc_type=filing.doc_type,
+            method="PDF",
+            url="",
+            body=dict(filing.payload),
+            notes="W-2 is an employee/SSA document; export as PDF and file through the SSA portal.",
+        )
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "country_code": self.country_code,
+            "engine": "us_federal",
+            "name": self.name,
+            "implemented": True,
+            "supported_rule_types": sorted(self.consumed_rule_types),
+            "filings": ["941", "940", "W-2"],
+            "notes": "Federal withholding, FICA, FUTA and state unemployment; state income tax uses custom rules. Live IRS/SSA submission pending.",
+        }
+
+
+class RegionPackEngine:
+    """Pack-backed preview for economies without a dedicated rule engine.
+
+    Configured statutory rules always win. When none exist, the engine emits
+    clearly-labelled preview lines from the region pack so a new country is
+    usable for demos without implying reviewed legal rates.
+    """
+
+    def __init__(self, country_code: str) -> None:
+        pack = get_region(country_code)
+        if pack is None:
+            raise ValueError(f"No region pack for {country_code}")
+        self.country_code = pack.code
+        self.name = f"{pack.name} region pack"
+        self.pack = pack
+        self.consumed_rule_types: frozenset[str] = frozenset()
+
+    def compute(self, context: PayrollContext) -> PayrollResult:
+        if context.rules:
+            lines = generic_items(context.rules, context.gross)
+            warnings: tuple[str, ...] = ()
+        else:
+            components = payroll_components(
+                self.pack, context.gross, periods_per_year=context.periods
+            )
+            lines = []
+            if components.income_tax > 0:
+                lines.append(
+                    PayrollLine(
+                        code="income_tax",
+                        name=f"{self.pack.name} income tax (preview)",
+                        category="tax",
+                        employee_amount=components.income_tax,
+                        employer_amount=ZERO,
+                        base=context.gross,
+                    )
+                )
+            for item in social_contribution_lines(
+                self.pack, context.gross, periods_per_year=context.periods
+            ):
+                lines.append(
+                    PayrollLine(
+                        code=item["code"],
+                        name=f"{item['name']} (preview)",
+                        category="contribution",
+                        employee_amount=item["employee_amount"],
+                        employer_amount=item["employer_amount"],
+                        base=item["base"],
+                    )
+                )
+            warnings = (
+                "Region pack rates are simplified planning defaults; configure "
+                "statutory rules before production payroll.",
+            )
+        return PayrollResult(
+            country_code=context.country_code,
+            engine="region_pack",
+            lines=tuple(lines),
+            warnings=warnings,
+        )
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "country_code": self.country_code,
+            "engine": "region_pack",
+            "name": self.name,
+            "implemented": True,
+            "supported_rule_types": [],
+            "filings": [],
+            "notes": "Preview lines from the top-10 economy region pack; configured statutory rules take precedence.",
+        }
+
+
 GENERIC_ENGINE = GenericRuleEngine()
 
 _ENGINES: dict[str, PayrollCountryEngine] = {
     "GB": UnitedKingdomEngine(),
     "DE": GermanyEngine(),
+    "US": UnitedStatesEngine(),
 }
+# India keeps the established flat/ceiling PF/ESI/PT/TDS path; GB/DE/US now
+# have dedicated engines.  The remaining top-10 economies get pack-backed
+# previews until reviewed rule versions are configured.
+for _code in REGION_CODES:
+    if _code not in {"US", "GB", "DE", "IN"}:
+        _ENGINES[_code] = RegionPackEngine(_code)
 
 
 def get_payroll_engine(country_code: str | None) -> PayrollCountryEngine:
@@ -920,7 +1271,7 @@ def get_payroll_engine(country_code: str | None) -> PayrollCountryEngine:
 
 def list_payroll_engines() -> list[dict[str, Any]]:
     """Describe every implemented engine plus the generic fallback."""
-    payloads = [engine.capabilities() for engine in (UnitedKingdomEngine(), GermanyEngine())]
+    payloads = [engine.capabilities() for engine in _ENGINES.values()]
     payloads.append(GENERIC_ENGINE.capabilities())
     return payloads
 
@@ -970,11 +1321,13 @@ __all__ = [
     "GenericRuleEngine",
     "GermanyEngine",
     "PayrollContext",
+    "RegionPackEngine",
     "PayrollCountryEngine",
     "PayrollLine",
     "PayrollResult",
     "StatutoryRule",
     "UnitedKingdomEngine",
+    "UnitedStatesEngine",
     "banded_contribution",
     "compute_country_payroll",
     "filing_documents",

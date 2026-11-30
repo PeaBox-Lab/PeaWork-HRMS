@@ -24,6 +24,7 @@ from .service import (
     payroll_components,
     region_for,
     region_summary,
+    social_contribution_lines,
 )
 
 __all__ = [
@@ -43,4 +44,5 @@ __all__ = [
     "payroll_components",
     "region_for",
     "region_summary",
+    "social_contribution_lines",
 ]

@@ -142,6 +142,46 @@ def payroll_components(
     )
 
 
+def social_contribution_lines(
+    pack: RegionPack,
+    period_gross: Decimal | str | int | float,
+    *,
+    periods_per_year: int | None = None,
+) -> list[dict[str, Any]]:
+    """Per-scheme period amounts, used by the pack-backed payroll engine."""
+    gross = Decimal(str(period_gross))
+    periods = int(
+        PERIODS_PER_YEAR.get(pack.payroll_frequency, 12)
+        if periods_per_year is None
+        else periods_per_year
+    )
+    if periods <= 0:
+        raise ValueError("periods_per_year must be positive")
+    annual = gross * periods
+    lines: list[dict[str, Any]] = []
+    for contribution in pack.social_contributions:
+        base = annual
+        if contribution.annual_ceiling is not None:
+            base = min(base, contribution.annual_ceiling)
+        employee = _money(base * contribution.employee_rate / periods)
+        employer = _money(base * contribution.employer_rate / periods)
+        if employee == 0 and employer == 0:
+            continue
+        code = "_".join(
+            "".join(char if char.isalnum() else "_" for char in contribution.name.lower()).split()
+        )[:40]
+        lines.append(
+            {
+                "code": code,
+                "name": contribution.name,
+                "employee_amount": employee,
+                "employer_amount": employer,
+                "base": _money(gross),
+            }
+        )
+    return lines
+
+
 def region_summary(pack: RegionPack, *, year: int | None = None) -> dict[str, Any]:
     """Serializable pack detail, including generated holidays for one year."""
     data = pack.as_dict()

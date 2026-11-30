@@ -61,6 +61,20 @@ benefits eligibility, currency defaults and `/api/v1/metadata/countries` accept
 them. CN/JP/RU/BR profiles are generated from their packs; GB/DE/FR/IT were
 already registered and continue to use their existing metadata.
 
+## Payroll engine coverage
+
+Country payroll now selects an engine rather than sharing one calculator:
+
+- `gb_paye`, `de_lohnsteuer` and the new `us_federal` engine use versioned
+  statutory rules. The US engine covers federal withholding, FICA components,
+  FUTA/SUTA and emits 941/940/W-2 filing descriptions.
+- India keeps the established generic PF/ESI/PT/TDS path.
+- CN, JP, FR, RU, IT and BR use `RegionPackEngine`: configured statutory rules
+  win; otherwise the pack produces labelled preview lines with a warning.
+
+See [`PAYROLL_ENGINES_2026.md`](PAYROLL_ENGINES_2026.md) for rule structures,
+filings and limitations.
+
 ## User surfaces
 
 - Web: `/regions` catalogue and `/regions/{code}` detail with a payroll/leave

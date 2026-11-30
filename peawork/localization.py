@@ -128,6 +128,86 @@ REFERENCE_RULE_TEMPLATES: dict[str, list[dict]] = {
             "notes": "Reference contribution ceilings and average Zusatzbeitrag; review yearly.",
         },
     ],
+    "US": [
+        {
+            "rule_type": "income_tax",
+            "country_code": "US",
+            "effective_from": "2026-01-01",
+            "version": 1,
+            "rates": {
+                "label": "Federal income tax withholding",
+                "standard_deduction": "15000",
+                "dependents": 0,
+                "dependent_amount": "0",
+                "bands": [
+                    {"up_to": "11925", "rate": "10"},
+                    {"up_to": "48475", "rate": "12"},
+                    {"up_to": "103350", "rate": "22"},
+                    {"up_to": "197300", "rate": "24"},
+                    {"up_to": "250525", "rate": "32"},
+                    {"up_to": "626350", "rate": "35"},
+                    {"up_to": None, "rate": "37"},
+                ],
+            },
+            "notes": "Reference single-filer bands and standard deduction; W-4 status, state tax and credits are not modelled.",
+        },
+        {
+            "rule_type": "social_security",
+            "country_code": "US",
+            "effective_from": "2026-01-01",
+            "version": 1,
+            "rates": {
+                "label": "FICA",
+                "components": [
+                    {
+                        "code": "social_security",
+                        "name": "Social Security",
+                        "employee_rate": "6.2",
+                        "employer_rate": "6.2",
+                        "ceiling": "184500",
+                    },
+                    {
+                        "code": "medicare",
+                        "name": "Medicare",
+                        "employee_rate": "1.45",
+                        "employer_rate": "1.45",
+                    },
+                    {
+                        "code": "additional_medicare",
+                        "name": "Additional Medicare",
+                        "employee_rate": "0.9",
+                        "employer_rate": "0",
+                        "floor": "200000",
+                    },
+                ],
+            },
+            "notes": "Reference FICA rates and 2026 wage base; additional Medicare applies to employee wages above the floor.",
+        },
+        {
+            "rule_type": "futa",
+            "country_code": "US",
+            "effective_from": "2026-01-01",
+            "version": 1,
+            "rates": {
+                "label": "Federal Unemployment Tax",
+                "employer_rate": "0.6",
+                "wage_ceiling": "7000",
+            },
+            "notes": "Net federal rate after the 5.4% state credit; review annually.",
+        },
+        {
+            "rule_type": "suta",
+            "country_code": "US",
+            "effective_from": "2026-01-01",
+            "version": 1,
+            "rates": {
+                "label": "State Unemployment Tax",
+                "employer_rate": "5.4",
+                "wage_ceiling": "7000",
+            },
+            "notes": "Reference state rate; replace with the employer's actual state experience rate.",
+        },
+    ],
 }
 
 
