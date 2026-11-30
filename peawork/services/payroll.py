@@ -453,27 +453,6 @@ def create_payroll_run(
 
     run_name = data.get("name") or next_payroll_number(db, org_id)
     run_currency = fx_service.normalize_code(data.get("currency") or "INR", "currency")
-    # Off-cycle runs are created by the loan disbursement flow; regular runs keep
-    # the one-run-per-period uniqueness check.
-    try:
-        run_kind = PayrollRunKind(data.get("kind") or PayrollRunKind.REGULAR.value)
-    except ValueError as exc:
-        raise ValidationError("kind must be 'regular' or 'off_cycle'") from exc
-    run_loan_id = data.get("loan_id")
-
-    period_start = _as_date(data["period_start"])
-    period_end = _as_date(data["period_end"])
-    stmt = select(PayrollRun.id).where(
-        PayrollRun.org_id == org_id,
-        PayrollRun.period_start == period_start,
-        PayrollRun.period_end == period_end,
-    )
-    if run_kind != PayrollRunKind.OFF_CYCLE:
-        if db.scalar(stmt):
-            raise ConflictError("A payroll run already exists for this period")
-    if run_loan_id is not None and run_kind == PayrollRunKind.OFF_CYCLE:
-        if db.scalar(stmt.where(PayrollRun.loan_id == UUID(run_loan_id))):
-            raise ConflictError(f"A payroll run already exists for loan {run_loan_id}")
 
     run = PayrollRun(
         org_id=org_id,
@@ -484,8 +463,6 @@ def create_payroll_run(
         frequency=data.get("frequency", PayrollFrequency.MONTHLY),
         currency=run_currency,
         status=PayrollStatus.DRAFT,
-        kind=run_kind,
-        loan_id=run_loan_id,
         notes=data.get("notes"),
     )
     db.add(run)
@@ -724,6 +701,9 @@ def generate_payslips(
             lines = line_dicts
             source_currency = fx_quote.base if fx_quote else "INR"
             fx_rate = fx_quote.rate if fx_quote and fx_quote.source != "identity" else None
+
+        if not lines:
+            continue
 
         payslip = Payslip(
             org_id=org_id,
