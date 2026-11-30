@@ -60,6 +60,11 @@ India's configured PF/ESI/PT/TDS rules. The remaining top-10 economies use a
 clearly-labelled pack-backed preview until reviewed statutory rule versions are
 configured. See [`docs/PAYROLL_ENGINES_2026.md`](docs/PAYROLL_ENGINES_2026.md).
 
+Multi-currency payroll converts compensation into the payroll run's currency
+using effective-dated FX rates (direct, inverse or cross paths) recorded per
+organisation via `/api/v2/fx`; previews and payslips retain the source currency
+and applied rate.
+
 ### Windows desktop launcher
 
 `install.bat` now installs v2 dependencies, applies migrations, creates a

@@ -18,6 +18,9 @@
   statutory rules take precedence.
 - Added `docs/PAYROLL_ENGINES_2026.md` covering engine selection, rule types and
   filing limitations.
+- Added organisation-scoped, effective-dated FX rates with inverse and two-hop
+  cross-rate resolution, audited admin API (`/api/v2/fx`) and multi-currency
+  payroll previews/payslips that record source currency and applied rate.
 
 ## 2.2.0 - Full HRMS module expansion
 - Added 27 declarative, org-scoped modules covering ATS, onboarding, assets,

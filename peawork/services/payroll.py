@@ -46,6 +46,7 @@ from ..payroll_engines import (
     money,
 )
 from . import audit as audit_service
+from . import fx as fx_service
 from . import policy
 from .errors import ConflictError, NotFoundError, ValidationError
 
@@ -447,6 +448,7 @@ def create_payroll_run(
         raise ConflictError("A payroll run already exists for this period")
 
     run_name = data.get("name") or next_payroll_number(db, org_id)
+    run_currency = fx_service.normalize_code(data.get("currency") or "INR", "currency")
     run = PayrollRun(
         org_id=org_id,
         name=run_name,
@@ -454,7 +456,7 @@ def create_payroll_run(
         period_end=_as_date(data["period_end"]),
         pay_date=_as_date(data.get("pay_date")) if data.get("pay_date") else None,
         frequency=data.get("frequency", PayrollFrequency.MONTHLY),
-        currency=data.get("currency", "INR"),
+        currency=run_currency,
         status=PayrollStatus.DRAFT,
         notes=data.get("notes"),
     )
@@ -518,11 +520,17 @@ def _compute_employee_payslip(
     employee_id: UUID,
     as_of: date | None = None,
     period_start: date | None = None,
-) -> tuple[Decimal, Decimal, list[dict]]:
-    """Compute gross, deductions and line dicts for one employee (no persistence)."""
+    target_currency: str | None = None,
+) -> tuple[Decimal, Decimal, list[dict], fx_service.RateQuote | None]:
+    """Compute gross, deductions and line dicts for one employee (no persistence).
+
+    Amounts are first calculated in the employee's compensation currency, then
+    converted into ``target_currency`` using the organisation's effective FX
+    rate when one is supplied.
+    """
     comp = get_compensation(db, org_id=org_id, employee_id=employee_id)
     if not comp:
-        return Decimal("0"), Decimal("0"), []
+        return Decimal("0"), Decimal("0"), [], None
 
     gross = Decimal("0")
     total_deductions = Decimal("0")
@@ -601,7 +609,25 @@ def _compute_employee_payslip(
                 "amount": employer_amount,
             })
 
-    return gross, total_deductions, lines
+    fx_quote: fx_service.RateQuote | None = None
+    if target_currency:
+        source = fx_service.normalize_code(comp.currency or "INR")
+        fx_quote = fx_service.resolve_rate(
+            db,
+            org_id,
+            source,
+            fx_service.normalize_code(target_currency),
+            as_of or utcnow().date(),
+        )
+        if fx_quote.source != "identity":
+            lines = [
+                {**line, "amount": money(line["amount"] * fx_quote.rate)}
+                for line in lines
+            ]
+            gross = money(gross * fx_quote.rate)
+            total_deductions = money(total_deductions * fx_quote.rate)
+
+    return gross, total_deductions, lines, fx_quote
 
 
 def generate_payslips(
@@ -623,8 +649,13 @@ def generate_payslips(
 
     payslips: list[Payslip] = []
     for employee_id in employee_ids:
-        gross, total_deductions, line_dicts = _compute_employee_payslip(
-            db, org_id, employee_id, as_of=run.period_end, period_start=run.period_start
+        gross, total_deductions, line_dicts, fx_quote = _compute_employee_payslip(
+            db,
+            org_id,
+            employee_id,
+            as_of=run.period_end,
+            period_start=run.period_start,
+            target_currency=run.currency,
         )
         if not line_dicts:
             # Skip employees without any payable lines
@@ -637,6 +668,8 @@ def generate_payslips(
             gross_pay=gross,
             total_deductions=total_deductions,
             net_pay=gross - total_deductions,
+            source_currency=fx_quote.base if fx_quote else "INR",
+            fx_rate=fx_quote.rate if fx_quote and fx_quote.source != "identity" else None,
             bank_account_last4=None,
             paid_at=None,
         )
@@ -692,8 +725,13 @@ def preview_payroll_run(
     total_gross = Decimal("0")
     total_deductions = Decimal("0")
     for employee_id in employee_ids:
-        gross, deductions, line_dicts = _compute_employee_payslip(
-            db, org_id, employee_id, as_of=run.period_end, period_start=run.period_start
+        gross, deductions, line_dicts, fx_quote = _compute_employee_payslip(
+            db,
+            org_id,
+            employee_id,
+            as_of=run.period_end,
+            period_start=run.period_start,
+            target_currency=run.currency,
         )
         if not line_dicts:
             continue
@@ -701,6 +739,9 @@ def preview_payroll_run(
         total_deductions += deductions
         employees.append({
             "employee_id": str(employee_id),
+            "source_currency": fx_quote.base if fx_quote else "INR",
+            "fx_rate": float(fx_quote.rate) if fx_quote and fx_quote.source != "identity" else None,
+            "fx_path": list(fx_quote.path) if fx_quote and fx_quote.source != "identity" else None,
             "gross_pay": float(gross),
             "total_deductions": float(deductions),
             "net_pay": float(gross - deductions),

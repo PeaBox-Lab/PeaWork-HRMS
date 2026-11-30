@@ -62,6 +62,28 @@ These previews keep new countries usable for demos and planning without implying
 reviewed legal rates. Production payroll requires a payroll professional to
 load versioned rules for the relevant tax year.
 
+## Multi-currency payroll and FX
+
+Each payroll run has its own `currency`. Compensation is computed in the
+employee's currency and converted into the run currency using the latest
+`ExchangeRate` effective on or before the period end date. Rates are
+organisation-scoped, audited rows (`peawork/services/fx.py`) and can be managed
+through `/api/v2/fx/rates` (admin only) and inspected/resolved with
+`/api/v2/fx/rate` and `/api/v2/fx/convert`.
+
+Resolution is deterministic and never assumes 1:1:
+
+1. an exact `base/quote` rate;
+2. the inverse of an exact `quote/base` rate;
+3. a two-hop cross rate through a pivot currency present in the organisation's
+   table (USD, EUR and INR preferred).
+
+If no path exists, preview and processing fail with a clear error. An identity
+conversion records no FX rate. Payslips store `source_currency` and `fx_rate`,
+and payout totals are rounded half-up to cents in the run currency. FX rates are
+data, not bundled constants — the organisation is responsible for recording
+reviewed rates for each pay date.
+
 ## Limitations
 
 - No jurisdiction's rates are filing-ready; all bundled numbers are planning

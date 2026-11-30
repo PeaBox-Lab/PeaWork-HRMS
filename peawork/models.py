@@ -973,6 +973,39 @@ class PayrollRun(TimestampMixin, Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ExchangeRate(TimestampMixin, Base):
+    """An organisation's effective-dated FX rate: 1 base = rate quote."""
+
+    __tablename__ = "exchange_rates"
+    __table_args__ = (
+        UniqueConstraint(
+            "org_id",
+            "base_currency",
+            "quote_currency",
+            "effective_date",
+            name="uq_exchange_rates_pair_date",
+        ),
+        Index(
+            "ix_exchange_rates_org_pair_date",
+            "org_id",
+            "base_currency",
+            "quote_currency",
+            "effective_date",
+        ),
+    )
+
+    id: Mapped[UUID] = uuid_pk()
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    base_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    quote_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    effective_date: Mapped[date] = mapped_column(Date, nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    source: Mapped[str | None] = mapped_column(String(80))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
 class StatutoryRuleVersion(TimestampMixin, Base):
     """Statutory rule version with effective dates and validation gates."""
 
@@ -1023,6 +1056,10 @@ class Payslip(TimestampMixin, Base):
         Numeric(12, 2), default=Decimal("0"), nullable=False
     )
     net_pay: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    source_currency: Mapped[str] = mapped_column(
+        String(3), default="INR", server_default="INR", nullable=False
+    )
+    fx_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))
     bank_account_last4: Mapped[str | None] = mapped_column(String(4))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

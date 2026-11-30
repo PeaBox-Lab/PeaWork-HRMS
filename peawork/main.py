@@ -19,6 +19,7 @@ from starlette.responses import Response
 
 from . import __version__
 from .api import devices as api_devices
+from .api import fx as api_fx
 from .api import v1 as api_v1
 from .config import get_settings
 from .db import create_all, get_engine, session_scope
@@ -188,8 +189,9 @@ def create_app() -> FastAPI:
     app.include_router(web_admin.router)
     app.include_router(api_v1.router)
     app.include_router(api_devices.router)
-    # Region routes must precede the generic /api/v2/{key} catch-all.
+    # Region/FX routes must precede the generic /api/v2/{key} catch-all.
     app.include_router(regions_api)
+    app.include_router(api_fx.router)
     app.include_router(expansion_api)
 
     # Optional identity providers: SSO and SCIM are off by default.
