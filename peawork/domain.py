@@ -188,6 +188,24 @@ class PayrollStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class PayrollRunKind(StrEnum):
+    REGULAR = "regular"
+    OFF_CYCLE = "off_cycle"
+
+
+class EmployeeLoanType(StrEnum):
+    LOAN = "loan"
+    ADVANCE = "advance"
+
+
+class EmployeeLoanStatus(StrEnum):
+    DRAFT = "draft"
+    DISBURSED = "disbursed"
+    REPAID = "repaid"
+    WRITTEN_OFF = "written_off"
+    CANCELLED = "cancelled"
+
+
 class PayComponentType(StrEnum):
     EARNING = "earning"
     DEDUCTION = "deduction"

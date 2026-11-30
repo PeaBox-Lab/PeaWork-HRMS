@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -60,6 +60,7 @@ from ..services.employees import (
     list_employees,
     update_employee,
 )
+from ..services import loans as loans_service
 from ..services.errors import ConflictError, NotFoundError, ValidationError
 from ..services.leave import (
     balances_for,
@@ -767,6 +768,63 @@ def api_payroll_accounting_export(
     user: User = Depends(require_user(Role.ADMIN, Role.PAYROLL)),
 ):
     return payroll_service.accounting_export(db, org_id=user.org_id, actor=user, run_id=run_id)
+
+
+@router.post("/loans", response_model=dict)
+def api_loan_create(
+    payload: dict,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.PAYROLL)),
+):
+    employee_id = payload.get("employee_id")
+    data = {k: payload[k] for k in ("loan_type", "principal", "currency", "monthly_repayment",
+                                      "next_repayment_due", "status", "notes")}
+    loan = loans_service.create_employee_loan(
+        db, org_id=user.org_id, actor=user, employee_id=employee_id, data=data
+    )
+    return {"id": str(loan.id), "detail": "Loan created"}
+
+
+@router.get("/loans", response_model=list[dict])
+def api_loan_list(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.HR, Role.PAYROLL)),
+):
+    loans = loans_service.list_employee_loans(db, org_id=user.org_id)
+    return [loans_service.loan_summary(l) for l in loans]
+
+
+@router.get("/loans/{loan_id}", response_model=dict)
+def api_loan_get(
+    loan_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.HR, Role.PAYROLL)),
+):
+    loan = loans_service.get_employee_loan(db, org_id=user.org_id, loan_id=loan_id)
+    return loans_service.loan_summary(loan)
+
+
+@router.post("/loans/{loan_id}/disburse", response_model=dict)
+def api_loan_disburse(
+    loan_id: UUID,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.PAYROLL)),
+):
+    loan = loans_service.disburse_employee_loan(db, org_id=user.org_id, actor=user, loan_id=loan_id, data=payload)
+    return {"id": str(loan.id), "detail": "Loan disbursed, off-cycle run created"}
+
+
+@router.post("/loans/{loan_id}/repay", response_model=dict)
+def api_loan_repay(
+    loan_id: UUID,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.PAYROLL)),
+):
+    loan = loans_service.repay_employee_loan(db, org_id=user.org_id, actor=user, loan_id=loan_id, data=payload)
+    return {"id": str(loan.id), "detail": "Repayment recorded"}
 
 
 @router.get("/payroll-runs/{run_id}/payslips", response_model=list[dict])
