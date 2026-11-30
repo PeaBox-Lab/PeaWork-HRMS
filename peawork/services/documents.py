@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -13,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..domain import AuditAction, DocumentCategory
+from ..minio_s3_module import get_storage_adapter
 from ..models import Document, DocumentAcknowledgement, Employee, User
 from ..security import utcnow
 from . import audit, policy
@@ -78,40 +78,32 @@ def save_document(
     if not title.strip():
         raise ValidationError("Document title is required")
 
-    root = settings.storage_path
-    root.mkdir(parents=True, exist_ok=True)
     key = f"{actor.org_id}/{employee_id}/{uuid4().hex}{extension}"
-    target = root / key
-    target.parent.mkdir(parents=True, exist_ok=True)
-
     digest = hashlib.sha256()
+    chunks: list[bytes] = []
     size = 0
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-            while True:
-                chunk = upload.file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > settings.max_upload_bytes:
-                    raise ValidationError(
-                        f"File exceeds the {settings.max_upload_bytes} byte upload limit"
-                    )
-                digest.update(chunk)
-                tmp.write(chunk)
-        if size == 0:
-            raise ValidationError("The uploaded file is empty")
-        os.replace(tmp_path, target)
-        tmp_path = None
+    while True:
+        chunk = upload.file.read(1024 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > settings.max_upload_bytes:
+            raise ValidationError(
+                f"File exceeds the {settings.max_upload_bytes} byte upload limit"
+            )
+        digest.update(chunk)
+        chunks.append(chunk)
+    if size == 0:
+        raise ValidationError("The uploaded file is empty")
+
+    adapter = get_storage_adapter()
+    adapter.put_object(key, b"".join(chunks), expected_type)
+    if not settings.object_storage_enabled:
+        local = settings.storage_path / key
         try:
-            os.chmod(target, 0o600)
+            os.chmod(local, 0o600)
         except OSError:  # pragma: no cover - platform dependent
             pass
-    finally:
-        if tmp_path and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
     document = Document(
         org_id=actor.org_id,
@@ -192,13 +184,21 @@ def file_path(document: Document) -> Path:
     return path
 
 
+def document_bytes(document: Document) -> bytes:
+    """Read document bytes through the configured storage adapter."""
+    try:
+        return get_storage_adapter().get_object(document.storage_key)
+    except FileNotFoundError as exc:
+        raise NotFoundError("Document file is missing from storage") from exc
+
+
 def delete_document(
     db: Session, *, actor: User, document_id: UUID, request=None
 ) -> None:
     if actor.role.value not in {"admin", "super_admin", "hr"}:
         raise ForbiddenError("Only HR or administrators may delete documents")
     document = get_document(db, actor=actor, document_id=document_id)
-    path = file_path(document)
+    storage_key = document.storage_key
     db.delete(document)
     db.flush()
     audit.record(
@@ -212,7 +212,7 @@ def delete_document(
         org_id=actor.org_id,
     )
     try:
-        path.unlink(missing_ok=True)
+        get_storage_adapter().remove_object(storage_key)
     except OSError:
         pass
 
@@ -383,6 +383,7 @@ __all__ = [
     "acknowledge_document",
     "delete_document",
     "document_has_been_acknowledged",
+    "document_bytes",
     "file_path",
     "get_acknowledgement",
     "get_document",

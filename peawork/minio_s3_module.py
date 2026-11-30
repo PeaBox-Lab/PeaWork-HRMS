@@ -15,7 +15,9 @@ from typing import Any, BinaryIO, Optional, Union
 
 from .config import get_settings
 
-settings = get_settings()
+def _settings():
+    """Read settings lazily so config changes in tests/reloads are honoured."""
+    return get_settings()
 
 # ---------------------------------------------------------------------------
 # Provider‑agnostic helpers
@@ -44,10 +46,10 @@ def _init_minio() -> None:
     try:
         from minio import Minio  # type: ignore[import]
 
-        endpoint = settings.object_storage_endpoint or "localhost:9000"
-        access_key = settings.object_storage_access_key or "minioadmin"
-        secret_key = settings.object_storage_secret_key or "minioadmin"
-        secure = settings.object_storage_secure if settings.object_storage_secure is not None else endpoint.startswith("https")
+        endpoint = _settings().object_storage_endpoint or "localhost:9000"
+        access_key = _settings().object_storage_access_key or "minioadmin"
+        secret_key = _settings().object_storage_secret_key or "minioadmin"
+        secure = _settings().object_storage_secure if _settings().object_storage_secure is not None else endpoint.startswith("https")
         _minio_client = Minio(endpoint, access_key_id=access_key, secret_access_key=secret_key, secure=secure)
         _minio_initialised = True
     except ImportError:
@@ -126,10 +128,10 @@ def _init_s3() -> None:
         import boto3  # type: ignore[import]
         from botocore.exceptions import ClientError  # type: ignore[import]
 
-        endpoint_url = settings.object_storage_endpoint
-        region_name = settings.object_storage_region or "us-east-1"
-        access_key = settings.object_storage_access_key
-        secret_key = settings.object_storage_secret_key
+        endpoint_url = _settings().object_storage_endpoint
+        region_name = _settings().object_storage_region or "us-east-1"
+        access_key = _settings().object_storage_access_key
+        secret_key = _settings().object_storage_secret_key
         if endpoint_url:
             _s3_client = boto3.client(
                 "s3",
@@ -175,8 +177,9 @@ def s3_object_exists(bucket: str, key: str) -> bool:
     try:
         _s3_client.head_object(Bucket=bucket, Key=key)
         return True
-    except ClientError as e:
-        return e.response["Error"]["Code"] == "404"
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        return code in {"404", "NoSuchKey", "NotFound"}
 
 
 def s3_put_object(bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
@@ -236,16 +239,16 @@ class ObjectStorageAdapter:
     """Unified adapter for MinIO and S3 storage providers.
 
     Usage::
-        from peawork.storage import get_storage_adapter
+        from peawork.minio_s3_module import get_storage_adapter
         adapter = get_storage_adapter()
-        adapter.put_object("bucket", "path/to/file.pdf", pdf_bytes)
-        data = adapter.get_object("bucket", "path/to/file.pdf")
+        adapter.put_object("path/to/file.pdf", pdf_bytes, "application/pdf")
+        data = adapter.get_object("path/to/file.pdf")
     """
 
     def __init__(self) -> None:
-        self.enabled = settings.object_storage_enabled
-        self.provider = settings.object_storage_provider or "local"
-        self.bucket = settings.object_storage_bucket or "peawork"
+        self.enabled = _settings().object_storage_enabled
+        self.provider = _settings().object_storage_provider or "local"
+        self.bucket = _settings().object_storage_bucket or "peawork"
         self._minio_initialised = False
         self._s3_initialised = False
 
@@ -275,7 +278,7 @@ class ObjectStorageAdapter:
         """Store an object. Falls back to local storage if provider is unavailable."""
         key = _normalize_key(key)
         if not self.enabled or self.provider == "local":
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             os.makedirs(os.path.dirname(local_path), exist_ok=True)
             with open(local_path, "wb") as f:
                 f.write(data)
@@ -289,7 +292,7 @@ class ObjectStorageAdapter:
             s3_put_object(bucket, key, data, content_type)
         else:
             # Fallback to local
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             os.makedirs(os.path.dirname(local_path), exist_ok=True)
             with open(local_path, "wb") as f:
                 f.write(data)
@@ -298,7 +301,7 @@ class ObjectStorageAdapter:
         """Retrieve an object. Falls back to local storage if provider is unavailable."""
         key = _normalize_key(key)
         if not self.enabled or self.provider == "local":
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             if os.path.exists(local_path):
                 with open(local_path, "rb") as f:
                     return f.read()
@@ -312,7 +315,7 @@ class ObjectStorageAdapter:
             return s3_get_object(bucket, key)
         else:
             # Fallback to local
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             if os.path.exists(local_path):
                 with open(local_path, "rb") as f:
                     return f.read()
@@ -322,7 +325,7 @@ class ObjectStorageAdapter:
         """Remove an object. Falls back to local storage if provider is unavailable."""
         key = _normalize_key(key)
         if not self.enabled or self.provider == "local":
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             if os.path.exists(local_path):
                 os.remove(local_path)
             return
@@ -335,14 +338,14 @@ class ObjectStorageAdapter:
             s3_remove_object(bucket, key)
         else:
             # Fallback to local
-            local_path = os.path.join(settings.storage_dir, key)
+            local_path = os.path.join(_settings().storage_dir, key)
             if os.path.exists(local_path):
                 os.remove(local_path)
 
     def list_objects(self, prefix: str = "", recursive: bool = True) -> list:
         """List objects in the bucket."""
         if not self.enabled or self.provider == "local":
-            base = settings.storage_dir
+            base = _settings().storage_dir
             results = []
             for root, _dirs, files in os.walk(base):
                 for fname in files:
@@ -370,9 +373,24 @@ class ObjectStorageAdapter:
 # Convenience functions (global accessor)
 # ---------------------------------------------------------------------------
 
+_adapter_cache: dict[tuple[Any, ...], ObjectStorageAdapter] = {}
+
+
 def get_storage_adapter() -> ObjectStorageAdapter:
-    """Return the global ``ObjectStorageAdapter`` instance for the current config."""
-    return ObjectStorageAdapter()
+    """Return a cached adapter for the current storage configuration."""
+    config = _settings()
+    cache_key = (
+        config.object_storage_enabled,
+        config.object_storage_provider,
+        config.object_storage_bucket,
+        config.object_storage_endpoint,
+        config.storage_dir,
+    )
+    adapter = _adapter_cache.get(cache_key)
+    if adapter is None:
+        adapter = ObjectStorageAdapter()
+        _adapter_cache[cache_key] = adapter
+    return adapter
 
 
 def put_object(key: str, data: bytes, content_type: str = "application/octet-stream") -> None:

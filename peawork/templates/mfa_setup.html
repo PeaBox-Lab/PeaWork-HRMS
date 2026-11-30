@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Set up two-factor authentication · PeaWork HRMS{% endblock %}
+{% block auth_content %}
+<div class="auth-layout">
+  <div class="login-card">
+    <div class="login-brand">
+      <span class="brand__mark" aria-hidden="true">P</span>
+      <div><strong>PeaWork</strong><small>{{ org.name if org else 'HRMS' }}</small></div>
+    </div>
+    <h1>Set up two-factor authentication</h1>
+    <p class="muted">Your organisation requires MFA. Add this secret to an authenticator app, then confirm a code.</p>
+    {% if error_message %}<div class="alert alert--danger" role="alert">{{ error_message }}</div>{% endif %}
+    <dl class="detail-list">
+      <dt>Account</dt><dd>{{ mfa_user.email }}</dd>
+      <dt>Secret</dt><dd><code>{{ mfa_secret }}</code></dd>
+      <dt>URI</dt><dd><code class="wrap">{{ otpauth_url }}</code></dd>
+    </dl>
+    <form method="post" action="/mfa/setup">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="form-actions"><button class="btn" type="submit">Generate backup codes</button></div>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}{{ region.name }} · Region pack · PeaWork HRMS{% endblock %}
+{% block heading %}{{ region.name }}{% endblock %}
+{% block subheading %}#{{ region.gdp_rank_2026 }} economy · {{ region.currency }} · {{ region.locale }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{{ region.name }} defaults</h1>
+    <p>{{ region.tax_note }}</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn--ghost" href="/regions">All regions</a>
+    <a class="btn btn--ghost" href="/api/v2/regions/{{ region.code }}">JSON</a>
+  </div>
+</div>
+
+<section class="section">
+  <h2 class="section__title">Payroll estimate</h2>
+  <div class="card">
+    <form class="form-grid" method="get" action="/regions/{{ region.code }}">
+      <div class="field">
+        <label for="gross">Gross pay per period ({{ region.currency }})</label>
+        <input id="gross" name="gross" type="number" min="0" step="0.01" value="{{ gross }}">
+      </div>
+      <div class="field">
+        <label for="years">Years of service</label>
+        <input id="years" name="years" type="number" min="0" step="0.5" value="{{ years_of_service }}">
+      </div>
+      <div class="field">
+        <label for="year">Holiday year</label>
+        <input id="year" name="year" type="number" min="1900" max="2200" value="{{ detail.generated_holidays[0].date[:4] if detail.generated_holidays else '' }}">
+      </div>
+      <div class="field field--full">
+        <button class="btn" type="submit">Recalculate</button>
+      </div>
+    </form>
+    <table class="table">
+      <thead><tr><th>Component</th><th>Amount</th></tr></thead>
+      <tbody>
+        <tr><td>Gross (per period)</td><td>{{ components.period_gross }} {{ components.currency }}</td></tr>
+        <tr><td>Income tax</td><td>{{ components.income_tax }} {{ components.currency }}</td></tr>
+        <tr><td>Employee contributions</td><td>{{ components.employee_contributions }} {{ components.currency }}</td></tr>
+        <tr><td>Net pay</td><td><strong>{{ components.net_pay }} {{ components.currency }}</strong></td></tr>
+        <tr><td>Employer contributions</td><td>{{ components.employer_contributions }} {{ components.currency }}</td></tr>
+        <tr><td>Employer cost</td><td>{{ components.employer_cost }} {{ components.currency }}</td></tr>
+      </tbody>
+    </table>
+    <p class="muted small">{{ region.payroll_frequency }} · {{ components.periods_per_year }} periods per year</p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="grid grid--2">
+    <div class="card">
+      <h2 class="section__title">Leave &amp; holidays</h2>
+      <p><strong>{{ annual_leave }}</strong> days statutory leave at {{ years_of_service }} years of service.</p>
+      <p class="muted small">Unit: {{ region.leave.unit }}{% if region.leave.bonus_rate %} · bonus rate {{ region.leave.bonus_rate }}{% endif %}</p>
+      <ul>
+        {% for note in region.statutory_notes %}<li class="muted small">{{ note }}</li>{% endfor %}
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="section__title">Tax &amp; contributions</h2>
+      <table class="table">
+        <thead><tr><th>Programme</th><th>Employee</th><th>Employer</th></tr></thead>
+        <tbody>
+          {% for contribution in region.social_contributions %}
+            <tr>
+              <td>{{ contribution.name }}</td>
+              <td>{{ contribution.employee_rate }}</td>
+              <td>{{ contribution.employer_rate }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="muted small">{{ region.tax_note }}</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <h2 class="section__title">Generated public holidays</h2>
+  <div class="card">
+    <table class="table">
+      <thead><tr><th>Date</th><th>Day</th><th>Holiday</th><th>Type</th></tr></thead>
+      <tbody>
+        {% for holiday in detail.generated_holidays %}
+          <tr>
+            <td>{{ holiday.date }}</td>
+            <td>{{ holiday.weekday }}</td>
+            <td>{{ holiday.name }}</td>
+            <td>{{ holiday.kind }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted small">{{ detail.generated_holidays|length }} rules resolved; {{ region.public_holiday_count }} statutory holidays including movable/local days.</p>
+  </div>
+</section>
+{% endblock %}

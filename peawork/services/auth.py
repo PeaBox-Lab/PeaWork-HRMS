@@ -33,6 +33,12 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def record_login_failure(reason: str) -> None:
+    from ..metrics import LOGIN_FAILURES
+
+    LOGIN_FAILURES.labels(reason).inc()
+
+
 def _recent_failures(db: Session, email: str, ip: str | None) -> int:
     cutoff = utcnow() - THROTTLE_WINDOW
     stmt = select(func.count(LoginAttempt.id)).where(
@@ -63,6 +69,7 @@ def authenticate(
 ) -> User | None:
     email = normalize_email(email)
     if is_throttled(db, email, ip):
+        record_login_failure("throttled")
         audit.record(
             db,
             actor=None,
@@ -77,6 +84,7 @@ def authenticate(
     valid = verify_password(password, stored)
 
     if not user or not user.active or not valid:
+        record_login_failure("invalid_credentials")
         _record_attempt(db, email, ip, False)
         audit.record(
             db,

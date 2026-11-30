@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — Region packs (top 10 economies)
+- Added typed region packs for the ten largest 2026 nominal economies (US, CN,
+  DE, JP, GB, IN, FR, RU, IT, BR) with currency, timezone, leave, holiday, tax
+  and social-contribution defaults.
+- Added payroll/leave/holiday calculators with progressive tax brackets,
+  tenure-based leave and year-based holiday generation.
+- Added `/regions` web pages and `/api/v2/regions` endpoints, including admin
+  `POST /{code}/apply` for opt-in leave/holiday seeding.
+- Registered CN, JP, RU and BR in the country metadata profile so all ten packs
+  are usable for employee country, benefits and payroll metadata.
+- Added a Region pack card to Admin → Settings with country editing.
+- Added `docs/REGION_PACKS_2026.md` describing scope, usage and limitations.
+
+## 2.2.0 - Full HRMS module expansion
+- Added 27 declarative, org-scoped modules covering ATS, onboarding, assets,
+  expenses, learning, engagement, employee relations, privacy, compensation,
+  workforce planning, analytics and integrations.
+- Added a generic, audited CRUD/workflow service and `/api/v2` REST API with
+  self-service scoping, approval tasks, webhooks and hashed API keys.
+- Added server-rendered module hub, record lists, detail views, approval inbox
+  and analytics pages.
+- Added an Alembic migration for the expansion schema and aligned version
+  metadata across the primary application.
+- Added a hidden-console Windows desktop launcher with background start/stop
+  scripts and desktop shortcut creation in `install.bat`.
+- Fixed root Docker Compose/Dockerfile to use the maintained v2 image and
+  environment variables; registered the `v2` pytest marker.
+
 ## 1.2.0 - Employee Experience
 - Added employee self-service profile and assignment workspace.
 - Added approval-gated personal/contact data changes with before/after evidence.

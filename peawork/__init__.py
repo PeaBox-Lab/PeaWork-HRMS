@@ -1,3 +1,3 @@
-"""PeaWork HRMS v2 — modular, Linux-hosted HR platform."""
+"""PeaWork HRMS v2 — modular, self-hosted HR platform."""
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

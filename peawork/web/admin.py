@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import csrf_guard, require_user
 from ..domain import AuditAction, BenefitCoverageTier, BenefitType, Role
-from ..localization import list_country_profiles
+from ..localization import get_country_profile, list_country_profiles
 from ..models import AuditEvent, Department, Employee, Organization, Position, User
 from ..schemas import UserCreate
 from ..security import generate_password, hash_password, password_problems
@@ -366,15 +366,17 @@ def admin_settings(
         "admin/settings.html",
         organization=org,
         organisations=organisations,
+        countries=list_country_profiles(),
         **_data_counts(db, org.id),
     )
 
 
 @router.post("/admin/settings")
-def admin_settings_update(
+async def admin_settings_update(
     request: Request,
     name: str = Form(...),
     legal_name: str = Form(""),
+    country_code: str = Form(""),
     timezone: str = Form("Asia/Kolkata"),
     currency: str = Form("INR"),
     address: str = Form(""),
@@ -387,19 +389,125 @@ def admin_settings_update(
         return RedirectResponse("/admin/settings?error=Organisation+not+found", status_code=303)
     org.name = name.strip()
     org.legal_name = legal_name.strip() or None
+    if country_code.strip():
+        country = get_country_profile(country_code)
+        if country is not None:
+            org.country_code = country.code
     org.timezone = timezone.strip() or "Asia/Kolkata"
     org.currency = currency.strip().upper()[:3] or "INR"
     org.address = address.strip() or None
+    form = await request.form()
+    from ..features import set_feature
+
+    changed_features = {}
+    for flag in ("sso", "scim", "mfa_required", "billing", "object_storage"):
+        if "features_form" in form:
+            enabled = str(form.get(flag)).lower() in {"on", "1", "true", "yes"}
+            set_feature(org, flag, enabled)
+            changed_features[flag] = enabled
     audit.record(
         db,
         actor=user,
         action=AuditAction.UPDATE,
         entity_type="organization",
         entity_id=org.id,
-        details={"name": org.name, "timezone": org.timezone, "currency": org.currency},
+        details={
+            "name": org.name,
+            "country_code": org.country_code,
+            "timezone": org.timezone,
+            "currency": org.currency,
+            "features": changed_features,
+        },
         request=request,
     )
     return RedirectResponse("/admin/settings?msg=Settings+saved", status_code=303)
+
+
+@router.post("/admin/settings/region")
+def admin_settings_apply_region(
+    request: Request,
+    country_code: str = Form(...),
+    year: str = Form(""),
+    update_org: str = Form(""),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN)),
+    org_id: str | None = None,
+):
+    """Seed leave types and public holidays from a top-10 economy region pack."""
+    from ..regions import apply_region_pack, get_region
+
+    org = _selected_org(db, user, org_id)
+    pack = get_region(country_code)
+    if org is None or pack is None:
+        return RedirectResponse("/admin/settings?error=Unknown+region", status_code=303)
+    try:
+        parsed_year = int(year) if year.strip() else None
+    except ValueError:
+        parsed_year = None
+    try:
+        summary = apply_region_pack(
+            db,
+            org,
+            pack.code,
+            year=parsed_year,
+            update_org=update_org.lower() in {"on", "1", "true", "yes"},
+            actor=user,
+        )
+    except ValueError as exc:
+        return RedirectResponse(
+            f"/admin/settings?error={quote(str(exc))}", status_code=303
+        )
+    message = (
+        f"Applied {summary['country']}: {summary['leave_type_created'] + summary['leave_type_updated']} "
+        f"leave type, {summary['holidays_created']} holidays"
+    )
+    return RedirectResponse(f"/admin/settings?msg={quote(message)}", status_code=303)
+
+
+@router.get("/admin/billing")
+def admin_billing(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN)),
+):
+    from ..billing import format_usage, get_subscription, list_plans, usage_from_model
+
+    org = _selected_org(db, user, None)
+    row = get_subscription(db, org.id if org else user.org_id)
+    assert row is not None
+    return render(
+        request,
+        "admin/billing.html",
+        organization=org,
+        plans=list_plans(),
+        usage=format_usage(usage_from_model(row)),
+        current_plan=row.plan_code,
+    )
+
+
+@router.post("/admin/billing")
+def admin_billing_update(
+    request: Request,
+    plan_code: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN)),
+):
+    from ..billing import set_subscription_plan
+
+    try:
+        row = set_subscription_plan(db, user.org_id, plan_code)
+    except ValueError as exc:
+        return RedirectResponse(f"/admin/billing?error={exc}", status_code=303)
+    audit.record(
+        db,
+        actor=user,
+        action=AuditAction.UPDATE,
+        entity_type="subscription",
+        entity_id=str(row.id),
+        details={"plan": row.plan_code},
+        request=request,
+    )
+    return RedirectResponse("/admin/billing?msg=Plan+updated", status_code=303)
 
 
 @router.post("/admin/sample-data")

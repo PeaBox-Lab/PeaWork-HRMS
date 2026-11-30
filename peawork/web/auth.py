@@ -1,19 +1,39 @@
 from __future__ import annotations
 
+import base64
+import json
+import secrets
 from datetime import date
 from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
+from ..challenges import read_payload, sign_payload
 from ..config import get_settings
-from ..cookies import clear_auth_cookies, set_auth_cookies
+from ..cookies import (
+    MFA_COOKIE_NAME,
+    clear_auth_cookies,
+    clear_mfa_cookie,
+    set_auth_cookies,
+    set_mfa_cookie,
+)
 from ..db import get_db
 from ..deps import csrf_guard, request_ip, require_user
 from ..domain import AuditAction
 from ..models import Employee, User
-from ..security import password_problems, verify_password
+from ..security import (
+    enforce_mfa,
+    generate_backup_codes,
+    mfa_enrolled,
+    password_problems,
+    utcnow,
+    verify_mfa_backup_code,
+    verify_mfa_token,
+    verify_password,
+)
 from ..services import audit
 from ..services.auth import authenticate, change_password, create_session, revoke_session
 from ..services.errors import ValidationError
@@ -28,6 +48,42 @@ def safe_next(value: str | None) -> str:
     if value and value.startswith("/") and not value.startswith("//"):
         return value
     return "/"
+
+
+def _pending_mfa_user(request: Request, db: Session) -> tuple[User | None, str]:
+    """Resolve the short-lived, signed MFA challenge cookie."""
+    payload = read_payload(request.cookies.get(MFA_COOKIE_NAME))
+    if not payload:
+        return None, "/"
+    try:
+        user_id = UUID(str(payload.get("sub")))
+    except (ValueError, TypeError):
+        return None, "/"
+    user = db.get(User, user_id)
+    if user is None or not user.active:
+        return None, "/"
+    return user, safe_next(str(payload.get("next") or "/"))
+
+
+def _new_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _finish_login(
+    request: Request, db: Session, user: User, destination: str
+) -> RedirectResponse:
+    settings = get_settings()
+    raw_token, csrf_token, _ = create_session(
+        db,
+        user=user,
+        ip=request_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+    db.commit()
+    response = RedirectResponse(destination, status_code=303)
+    set_auth_cookies(response, settings, session_token=raw_token, csrf_token=csrf_token)
+    clear_mfa_cookie(response, settings)
+    return response
 
 
 @router.get("/login")
@@ -56,6 +112,19 @@ def login_submit(
     )
     if user is None:
         return RedirectResponse("/login?error=Invalid+email+or+password", status_code=303)
+
+    org = getattr(request.state, "org", None)
+    if enforce_mfa(user, org):
+        destination = safe_next(next)
+        challenge = sign_payload(
+            {"sub": str(user.id), "next": destination},
+            ttl_seconds=settings.mfa_challenge_minutes * 60,
+        )
+        target = "/mfa/setup" if not mfa_enrolled(user) else "/mfa/challenge"
+        response = RedirectResponse(target, status_code=303)
+        clear_auth_cookies(response, settings)
+        set_mfa_cookie(response, settings, token=challenge)
+        return response
 
     raw_token, csrf_token, _ = create_session(
         db, user=user, ip=ip, user_agent=request.headers.get("user-agent")
@@ -89,6 +158,132 @@ def logout(request: Request, db: Session = Depends(get_db)):
     response = RedirectResponse("/login?msg=Signed+out", status_code=303)
     clear_auth_cookies(response, settings)
     return response
+
+
+@router.get("/mfa/challenge")
+def mfa_challenge_page(request: Request, db: Session = Depends(get_db)):
+    user, _ = _pending_mfa_user(request, db)
+    if user is None or not mfa_enrolled(user):
+        return RedirectResponse("/login?error=MFA+challenge+expired", status_code=303)
+    return render(request, "mfa_challenge.html", mfa_user=user)
+
+
+@router.post("/mfa/challenge")
+def mfa_challenge_submit(
+    request: Request,
+    token: str = Form(""),
+    backup_code: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    user, destination = _pending_mfa_user(request, db)
+    if user is None or not mfa_enrolled(user):
+        return RedirectResponse("/login?error=MFA+challenge+expired", status_code=303)
+    valid = False
+    if backup_code:
+        valid = verify_mfa_backup_code(user, backup_code)
+    elif token:
+        valid = verify_mfa_token(user, token)
+    if not valid:
+        from ..services.auth import record_login_failure
+
+        record_login_failure("invalid_mfa")
+        audit.record(
+            db,
+            actor=user,
+            action=AuditAction.LOGIN_FAILED,
+            entity_type="auth",
+            details={"reason": "invalid_mfa"},
+            request=request,
+        )
+        return RedirectResponse("/mfa/challenge?error=Invalid+or+expired+code", status_code=303)
+    audit.record(
+        db,
+        actor=user,
+        action=AuditAction.LOGIN,
+        entity_type="auth",
+        details={"mfa": True},
+        request=request,
+    )
+    return _finish_login(request, db, user, destination)
+
+
+@router.get("/mfa/setup")
+def mfa_setup_page(request: Request, db: Session = Depends(get_db)):
+    user, _ = _pending_mfa_user(request, db)
+    if user is None or mfa_enrolled(user):
+        return RedirectResponse("/login?error=MFA+setup+not+available", status_code=303)
+    secret = user.mfa_secret or _new_secret()
+    if user.mfa_secret != secret:
+        user.mfa_secret = secret
+        db.flush()
+    label = quote(f"{get_settings().app_name}:{user.email}")
+    return render(
+        request,
+        "mfa_setup.html",
+        mfa_user=user,
+        mfa_secret=secret,
+        otpauth_url=f"otpauth://totp/{label}?secret={secret}&issuer={quote(get_settings().app_name)}",
+    )
+
+
+@router.post("/mfa/setup")
+def mfa_setup_start(request: Request, db: Session = Depends(get_db)):
+    user, _ = _pending_mfa_user(request, db)
+    if user is None or mfa_enrolled(user):
+        return RedirectResponse("/login?error=MFA+setup+not+available", status_code=303)
+    user.mfa_secret = _new_secret()
+    codes = generate_backup_codes(count=8, digits=8)
+    user.mfa_backup_codes = json.dumps(codes)
+    db.flush()
+    label = quote(f"{get_settings().app_name}:{user.email}")
+    return render(
+        request,
+        "mfa_confirm.html",
+        mfa_user=user,
+        mfa_secret=user.mfa_secret,
+        backup_codes=codes,
+        otpauth_url=f"otpauth://totp/{label}?secret={user.mfa_secret}&issuer={quote(get_settings().app_name)}",
+    )
+
+
+@router.post("/mfa/confirm")
+def mfa_setup_confirm(
+    request: Request, token: str = Form(...), db: Session = Depends(get_db)
+):
+    user, destination = _pending_mfa_user(request, db)
+    if user is None or not user.mfa_secret or not verify_mfa_token(user, token):
+        return RedirectResponse("/mfa/setup?error=Invalid+verification+code", status_code=303)
+    user.mfa_enabled = True
+    user.updated_at = utcnow()
+    audit.record(
+        db, actor=user, action=AuditAction.UPDATE, entity_type="user",
+        entity_id=user.id, details={"mfa_enabled": True}, request=request,
+    )
+    return _finish_login(request, db, user, destination)
+
+
+@router.post("/mfa/disable")
+def mfa_disable(
+    request: Request,
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user()),
+):
+    if not verify_password(password, user.password_hash):
+        return RedirectResponse("/profile?error=Password+is+incorrect", status_code=303)
+    user.mfa_enabled = False
+    user.mfa_secret = None
+    user.mfa_backup_codes = None
+    audit.record(
+        db,
+        actor=user,
+        action=AuditAction.UPDATE,
+        entity_type="user",
+        entity_id=user.id,
+        details={"mfa_disabled": True},
+        request=request,
+    )
+    return RedirectResponse("/profile?msg=MFA+disabled", status_code=303)
 
 
 @router.get("/profile")

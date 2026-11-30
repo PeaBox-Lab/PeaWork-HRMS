@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Region packs · PeaWork HRMS{% endblock %}
+{% block heading %}Region packs{% endblock %}
+{% block subheading %}Country defaults for the world's largest economies{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Region packs</h1>
+    <p>Statutory defaults for payroll, leave, holidays and social contributions. Each organisation can override these values.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn--ghost" href="/api/v2/regions">JSON catalogue</a>
+  </div>
+</div>
+
+<section class="section">
+  <h2 class="section__title">Top 10 economies by nominal GDP (2026)</h2>
+  <div class="grid grid--3">
+    {% for region in regions %}
+      <a class="card module-card" href="/regions/{{ region.code }}">
+        <strong>#{{ region.gdp_rank_2026 }} · {{ region.name }}</strong>
+        <span class="muted small">{{ region.currency }} · {{ region.timezone }}</span>
+        <span class="module-card__meta">
+          <span class="badge">{{ region.leave.annual_days }} days leave</span>
+          <span class="badge">{{ region.public_holiday_count }} holidays</span>
+          <span class="badge">{{ region.payroll_frequency }}</span>
+        </span>
+      </a>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="section">
+  <h2 class="section__title">How packs are used</h2>
+  <div class="card">
+    <p class="muted">
+      Packs are opinionated defaults, not legal advice. They seed currency, timezone,
+      leave entitlement, generated public holidays and simplified payroll tax bands.
+      State, province, sector and collective-agreement variations stay configurable
+      in organisation settings.
+    </p>
+  </div>
+</section>
+{% endblock %}

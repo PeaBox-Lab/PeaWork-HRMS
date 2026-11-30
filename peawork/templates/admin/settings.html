@@ -32,6 +32,15 @@
             <input id="legal_name" name="legal_name" type="text" value="{{ organization.legal_name or '' }}" maxlength="200">
           </div>
           <div class="field">
+            <label for="country_code">Country</label>
+            <select id="country_code" name="country_code">
+              {% for country in countries %}
+                <option value="{{ country.code }}" {% if country.code == organization.country_code %}selected{% endif %}>{{ country.name }}</option>
+              {% endfor %}
+            </select>
+            <span class="hint">Controls payroll engine, benefits eligibility and statutory defaults.</span>
+          </div>
+          <div class="field">
             <label for="timezone">Timezone</label>
             <input id="timezone" name="timezone" type="text" value="{{ organization.timezone }}" maxlength="64" placeholder="Asia/Kolkata">
             <span class="hint">IANA timezone name used for attendance and payroll cut-offs.</span>
@@ -45,12 +54,46 @@
             <label for="address">Registered address</label>
             <textarea id="address" name="address" rows="3" maxlength="2000">{{ organization.address or '' }}</textarea>
           </div>
+          <div class="field field--full">
+            <span class="label">Feature flags</span>
+            {% set flags = organization.features or {} %}
+            <input type="hidden" name="features_form" value="1">
+            <label><input type="checkbox" name="mfa_required" value="on" {% if flags.get('mfa_required') %}checked{% endif %}> Require MFA at next login</label>
+            <label><input type="checkbox" name="sso" value="on" {% if flags.get('sso') %}checked{% endif %}> Allow SSO sign-in</label>
+            <label><input type="checkbox" name="scim" value="on" {% if flags.get('scim') %}checked{% endif %}> Allow SCIM provisioning</label>
+            <label><input type="checkbox" name="billing" value="on" {% if flags.get('billing') %}checked{% endif %}> Billing enforcement</label>
+            <label><input type="checkbox" name="object_storage" value="on" {% if flags.get('object_storage') %}checked{% endif %}> Object storage for documents</label>
+            <span class="hint">Unset flags fall back to global environment settings.</span>
+          </div>
         </div>
         <div class="form-actions"><button class="btn" type="submit">Save settings</button></div>
       </form>
     </div>
 
     <div class="stack">
+      <div class="card">
+        <div class="card__header"><h3>Region pack</h3></div>
+        <p class="small muted">Seed statutory leave and public holidays for the top-10 economy of your choice. Existing rates in versioned statutory rules are never overwritten.</p>
+        <form method="post" action="/admin/settings/region">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <div class="field">
+            <label for="region_code">Country pack</label>
+            <select id="region_code" name="country_code">
+              {% for country in countries %}
+                <option value="{{ country.code }}" {% if country.code == organization.country_code %}selected{% endif %}>{{ country.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label for="region_year">Holiday year</label>
+            <input id="region_year" name="year" type="number" min="2020" max="2100" value="">
+            <span class="hint">Blank uses the current and next year.</span>
+          </div>
+          <label><input type="checkbox" name="update_org" value="on"> Also update organisation currency and timezone</label>
+          <div class="form-actions"><button class="btn" type="submit">Apply region defaults</button></div>
+        </form>
+      </div>
+
       <div class="card">
         <div class="card__header"><h3>Deployment</h3></div>
         <div class="kv"><span>Environment</span><strong>{{ settings.env }}</strong></div>

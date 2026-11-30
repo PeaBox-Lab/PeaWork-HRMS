@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Modules · PeaWork HRMS{% endblock %}
+{% block heading %}All modules{% endblock %}
+{% block subheading %}Complete HR, talent, workforce and compliance capability{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Module catalogue</h1>
+    <p>Every capability is tracked here with its own records, workflow and approvals.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn--ghost" href="/approvals">Approval inbox</a>
+    <a class="btn btn--ghost" href="/analytics">Analytics</a>
+  </div>
+</div>
+
+{% for group in grouped_modules %}
+  <section class="section">
+    <h2 class="section__title">{{ group.category }}</h2>
+    <div class="grid grid--3">
+      {% for spec in group.modules %}
+        <a class="card module-card" href="/modules/{{ spec.key }}">
+          <strong>{{ spec.label }}</strong>
+          <span class="muted small">{{ spec.description }}</span>
+          <span class="module-card__meta">
+            <span class="badge">{{ counts.get(spec.key, 0) }} records</span>
+            {% if spec.self_service %}<span class="badge badge--active">Self-service</span>{% endif %}
+            <span class="badge">Phase {{ spec.phase }}</span>
+          </span>
+        </a>
+      {% endfor %}
+    </div>
+  </section>
+{% endfor %}
+{% endblock %}

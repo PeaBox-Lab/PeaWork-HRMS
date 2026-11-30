@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Approvals · PeaWork HRMS{% endblock %}
+{% block heading %}Approval inbox{% endblock %}
+{% block subheading %}Cross-module requests awaiting a decision{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1>Approval inbox</h1><p>Review requests from every module in one queue.</p></div>
+  <div class="actions"><a class="btn btn--ghost" href="/modules">All modules</a></div>
+</div>
+<section class="section card">
+  {% if tasks %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Request</th><th>Module</th><th>Requested by</th><th>Due</th><th>Decision</th></tr></thead>
+        <tbody>
+        {% for task in tasks %}
+          <tr>
+            <td><a href="/modules/{{ task.module_key }}/{{ task.record_id }}">{{ task.title }}</a></td>
+            <td>{{ task.module_key|replace('_', ' ')|title }}</td>
+            <td>{{ task.requester_id or '—' }}</td>
+            <td>{{ task.due_on|date }}</td>
+            <td class="nowrap">
+              <form method="post" action="/approvals/{{ task.id }}/decide" class="inline-form">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <button class="btn btn--sm" type="submit" name="decision" value="approved">Approve</button>
+                <button class="btn btn--ghost btn--sm" type="submit" name="decision" value="rejected">Reject</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">Nothing is waiting for approval.</p>
+  {% endif %}
+</section>
+{% endblock %}

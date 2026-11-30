@@ -1,3 +1,8 @@
+[tool.pytest.ini_options]
+markers = [
+    "v2: tests for the primary PeaWork v2 application",
+]
+
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true

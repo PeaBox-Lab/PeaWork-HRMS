@@ -1,13 +1,22 @@
-services:    
-  peawork:    
-    build: .    
-    ports: ["8090:8090"]    
-    volumes:    
-      - peawork_data:/app/data    
-      - peawork_uploads:/app/uploads    
-    environment:    
-      PEAWORK_ENV: local-server    
-      PEAWORK_SECRET: ${PEAWORK_SECRET:-replace-before-production}    
-volumes:    
-  peawork_data:    
-  peawork_uploads:
+name: peawork
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      PEAWORK_ENV: local-server
+      PEAWORK_DATABASE_URL: ${PEAWORK_DATABASE_URL:-sqlite:////app/data/peawork.db}
+      PEAWORK_SECRET_KEY: ${PEAWORK_SECRET_KEY:?set PEAWORK_SECRET_KEY in your environment}
+      PEAWORK_BOOTSTRAP_ADMIN_EMAIL: ${PEAWORK_BOOTSTRAP_ADMIN_EMAIL:-admin@example.com}
+      PEAWORK_BOOTSTRAP_ADMIN_PASSWORD: ${PEAWORK_BOOTSTRAP_ADMIN_PASSWORD:-ChangeMe123!}
+      PEAWORK_STORAGE_DIR: /app/data/documents
+    volumes:
+      - peawork_data:/app/data
+    ports:
+      - "127.0.0.1:8090:8090"
+
+volumes:
+  peawork_data:

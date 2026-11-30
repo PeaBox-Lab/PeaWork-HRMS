@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Two-factor verification · PeaWork HRMS{% endblock %}
+{% block auth_content %}
+<div class="auth-layout">
+  <div class="login-card">
+    <div class="login-brand">
+      <span class="brand__mark" aria-hidden="true">P</span>
+      <div><strong>PeaWork</strong><small>{{ org.name if org else 'HRMS' }}</small></div>
+    </div>
+    <h1>Two-factor verification</h1>
+    <p class="muted">Enter the 6-digit code from your authenticator app, or use a backup code.</p>
+    {% if error_message %}<div class="alert alert--danger" role="alert">{{ error_message }}</div>{% endif %}
+    <form method="post" action="/mfa/challenge">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="token">Authenticator code</label>
+        <input id="token" name="token" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
+      </div>
+      <div class="form-actions"><button class="btn" type="submit">Verify and sign in</button></div>
+    </form>
+    <form method="post" action="/mfa/challenge">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="backup_code">Backup code</label>
+        <input id="backup_code" name="backup_code" autocomplete="off">
+      </div>
+      <div class="form-actions"><button class="btn btn--ghost" type="submit">Use backup code</button></div>
+    </form>
+  </div>
+</div>
+{% endblock %}

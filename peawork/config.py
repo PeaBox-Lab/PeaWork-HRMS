@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SECRET = "dev-only-change-me"
 DEFAULT_ADMIN_PASSWORD = "ChangeMe123!"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 
 class Settings(BaseSettings):
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "PeaWork HRMS"
-    version: str = "2.0.0"
+    version: str = VERSION
     env: str = "dev"  # dev | test | production
     debug: bool = False
     base_url: str = "http://127.0.0.1:8090"
@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     sso_redirect_url: str | None = None  # must match IdP callback
     sso_scope: str = "openid profile email"
     sso_session_timeout_minutes: int = 60
+    scim_enabled: bool = False
+    scim_bearer_token: str | None = None  # sensitive: rotate in CI
+    mfa_challenge_minutes: int = 5
 
     # R5 — Tenancy
     tenancy_enabled: bool = False

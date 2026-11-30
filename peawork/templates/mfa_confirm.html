@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Confirm MFA · PeaWork HRMS{% endblock %}
+{% block auth_content %}
+<div class="auth-layout">
+  <div class="login-card">
+    <h1>Confirm two-factor authentication</h1>
+    <p class="muted">Save these one-time backup codes now; each can be used only once.</p>
+    <div class="alert alert--warning">
+      <code>{% for code in backup_codes %}{{ code }}{% if not loop.last %} &nbsp; {% endif %}{% endfor %}</code>
+    </div>
+    <dl class="detail-list"><dt>Secret</dt><dd><code>{{ mfa_secret }}</code></dd></dl>
+    {% if error_message %}<div class="alert alert--danger" role="alert">{{ error_message }}</div>{% endif %}
+    <form method="post" action="/mfa/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="token">6-digit code from your app</label>
+        <input id="token" name="token" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" required>
+      </div>
+      <div class="form-actions"><button class="btn" type="submit">Enable MFA and sign in</button></div>
+    </form>
+  </div>
+</div>
+{% endblock %}

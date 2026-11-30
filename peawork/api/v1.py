@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -49,7 +49,7 @@ from ..services import lifecycle as lifecycle_service
 from ..services.auth import change_password
 from ..services.documents import (
     acknowledge_document,
-    file_path,
+    document_bytes,
     get_document,
     list_documents,
     save_document,
@@ -113,6 +113,54 @@ def change_my_password(
         raise ValidationError("Password " + "; ".join(problems))
     change_password(db, user, payload.new_password)
     return None
+
+
+@router.get("/billing/plans", tags=["billing"])
+def billing_plans(user: User = Depends(require_user())):
+    from ..billing import list_plans
+
+    return {
+        "items": [
+            {
+                "code": plan.code,
+                "name": plan.name,
+                "price_monthly": str(plan.price_monthly),
+                "price_annual": str(plan.price_annual) if plan.price_annual else None,
+                "currency": plan.currency,
+                "limits": plan.limits,
+                "features": plan.features,
+            }
+            for plan in list_plans()
+        ]
+    }
+
+
+@router.get("/billing/usage", tags=["billing"])
+def billing_usage(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN)),
+):
+    from ..billing import format_usage, get_subscription, usage_from_model
+
+    row = get_subscription(db, user.org_id)
+    assert row is not None
+    return format_usage(usage_from_model(row))
+
+
+@router.post("/billing/plan", tags=["billing"])
+def billing_set_plan(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN)),
+):
+    from ..billing import set_subscription_plan
+
+    plan_code = str(payload.get("plan_code") or "")
+    try:
+        row = set_subscription_plan(db, user.org_id, plan_code)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    return {"plan": row.plan_code, "status": row.status}
 
 
 @router.get("/employees", response_model=Page[EmployeeOut])
@@ -403,7 +451,7 @@ def api_document_download(
     user: User = Depends(require_user()),
 ):
     document = get_document(db, actor=user, document_id=document_id)
-    path = file_path(document)
+    data = document_bytes(document)
     audit.record(
         db,
         actor=user,
@@ -413,8 +461,13 @@ def api_document_download(
         details={"filename": document.filename},
         request=request,
     )
-    return FileResponse(
-        path, media_type=document.content_type, filename=document.filename
+    return Response(
+        content=data,
+        media_type=document.content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{document.filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -984,6 +1037,11 @@ def api_country(
     payload = country_payload(profile)
     payload["payroll_engine"] = get_payroll_engine(profile.code).capabilities()
     payload["reference_rules"] = reference_rule_templates(profile.code)
+    from ..regions import get_region
+
+    pack = get_region(profile.code)
+    if pack is not None:
+        payload["region_pack"] = pack.as_dict(include_rules=False)
     return payload
 
 

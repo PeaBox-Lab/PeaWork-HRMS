@@ -1,390 +1,454 @@
-"""OpenID Connect / SSO authentication support for R5.
+"""SSO (OIDC) and SCIM 2.0 provisioning support.
 
-Provides a foundation for OIDC and SAML 2.0 single sign-on integration.
-This module is optional — when ``sso_enabled`` is ``False`` (default) it
-is a no‑op and all existing auth (session-based, Argon2id passwords, CSRF)
-continues to work unchanged.
+Disabled by default.  When ``PEAWORK_SSO_ENABLED`` is set the OIDC routes in
+``peawork.sso_routes`` are mounted; SCIM provisioning additionally requires
+``PEAWORK_SCIM_ENABLED`` and a bearer token (``PEAWORK_SCIM_BEARER_TOKEN``).
 
-Typical deployment flow:
-
-1. Set ``PEAWORK_SSO_ENABLED=true`` in production.
-2. Configure the IdP endpoints (authorization, token, userinfo, JWKS).
-3. Set ``PEAWORK_SSO_REDIRECT_URL`` to match the IdP callback route.
-4. Add the IdP's client ID/secret and scope.
-5. Mount the ``/sso`` routes (see ``main.py`` / ``api/v1.py``).
-6. The middleware populates ``request.state.user`` with the IdP‑derived
-   user record (or creates/updates a local ``User`` row).
-
-Docstrings and type stubs follow the existing PeaWork conventions.
+Security notes:
+* SCIM filters are parsed into SQLAlchemy expressions using an allow-list of
+  real columns.  Values are always bound parameters, never string-concatenated.
+* The OIDC flow uses the provider's authorization code + userinfo endpoint over
+  TLS.  It does not silently trust client-supplied identity claims.
 """
 
 from __future__ import annotations
 
 import json
 import urllib.parse
-from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Set
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
-
-from sqlalchemy import select, update, or_, func
+import httpx
+from sqlalchemy import Boolean, ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from ..db import get_db, utcnow
-from ..domain import Role, CheckInStatus
-from ..models import User, Employee, Organization
-from ..services.audit import record as audit_record
+from .domain import Role
+from .models import Organization, User
+from .security import hash_password, new_token, utcnow
+from .services.bootstrap import get_organization
 
+SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 
-# ---------------------------------------------------------------------------
-# Helper: derive or discover a display name from an IdP claim
-# ---------------------------------------------------------------------------
-
-def _display_name_from_claims(claims: Dict[str, Any]) -> str:
-    """Extract a full name from common OIDC / SAML claim names."""
-    # Prefer "name", then "full_name", then join "first" + "last"
-    for key in ("name", "full_name", "display_name"):
-        if key in claims and claims[key]:
-            return str(claims[key])
-    first = claims.get("given_name", "") or ""
-    last = claims.get("family_name", "") or ""
-    if first and last:
-        return f"{first} {last}".strip()
-    if first:
-        return first
-    # Fallback to the subject (sub) claim
-    sub = claims.get("sub", "")
-    if sub:
-        return str(sub)
-    return "Unknown User"
-
-
-# ---------------------------------------------------------------------------
-# SCIM Models / Helpers
-# ---------------------------------------------------------------------------
-
-SCIM_ME = "urn:ietf:params:scim:schemas:core:2.0:User"
-SCIM_ATTRS = {
-    "userName", "name", "familyName", "givenName", "middleName",
-    "emails", "phoneNumbers", "addresses", "photos", "locale",
-    "timezone", "title", "department", "manager", "organizationUrl",
-    "admin", "externalId", "meta"
+# SCIM attribute -> real SQLAlchemy column (never a raw column name string).
+SCIM_COLUMNS: dict[str, Any] = {
+    "id": User.id,
+    "externalid": User.sso_provider_subject,
+    "username": User.email,
+    "emails": User.email,
+    "active": User.active,
+    "name.formatted": User.full_name,
+    "name.familyname": User.full_name,
+    "name.givenname": User.full_name,
+    "displayname": User.full_name,
 }
 
-SCIM_NAME_FIELDS = {"familyName", "givenName", "middleName", "honorificPrefix", "honorificSuffix"}
+
+def _display_name_from_claims(claims: Mapping[str, Any]) -> str:
+    """Extract a full name from common OIDC / SAML claim names."""
+    for key in ("name", "full_name", "display_name"):
+        if claims.get(key):
+            return str(claims[key])
+    first = claims.get("given_name") or ""
+    last = claims.get("family_name") or ""
+    if first and last:
+        return f"{first} {last}".strip()
+    if first or last:
+        return str(first or last)
+    return str(claims.get("preferred_username") or claims.get("email") or "Unknown User")
 
 
-def scim_attribute_filter_to_sql(filter_str: str, attr_map: Dict[str, str]) -> str:
-    """Very naive SCIM filter -> SQL ``WHERE`` clause.
-
-    This is a stub for R5 — a production implementation would use
-    ``authlib``, ``cattrs``, or a dedicated SCIM library.
-    """
-    # Acceptable filters: eq Ne attr eq
-    # Example: "userName eq \"bjensen\""
-    # We only support simple equality on known attributes
-    if not filter_str or 'eq' not in filter_str.lower():
-        return ""
-
-    # Very simple parse: "userName eq \"value\""
-    try:
-        parts = filter_str.split("eq")
-        if len(parts) != 2:
-            return ""
-        attr = parts[0].strip()
-        value = parts[1].strip().strip('"').strip("'")
-        if attr in attr_map:
-            # Return a simple SQL condition; the caller must use parameterized queries
-            return f"{attr_map[attr]} = '{value}'"
-    except Exception:
-        pass
+def _email_from_claims(claims: Mapping[str, Any]) -> str:
+    email = claims.get("email")
+    if email:
+        return str(email).strip().lower()
+    for item in claims.get("emails") or []:
+        if isinstance(item, str) and item.strip():
+            return item.strip().lower()
+        if isinstance(item, Mapping) and item.get("value"):
+            return str(item["value"]).strip().lower()
+    preferred = claims.get("preferred_username")
+    if preferred and "@" in str(preferred):
+        return str(preferred).strip().lower()
     return ""
 
 
-# ---------------------------------------------------------------------------
-# SCIM User Operations
-# ---------------------------------------------------------------------------
+def scim_filter_to_expression(filter_str: str | None) -> ColumnElement[bool] | None:
+    """Convert a small, safe subset of SCIM filters to a bound SQL expression.
+
+    Supported forms: ``attr eq "value"``, ``attr ne "value"`` and ``attr pr``.
+    Unsupported filters return ``None`` (they are ignored rather than passed to
+    the database as SQL text).
+    """
+    if not filter_str or not isinstance(filter_str, str):
+        return None
+    text = filter_str.strip()
+    for operator in (" eq ", " ne ", " pr", " EQ ", " NE ", " PR"):
+        if operator not in text:
+            continue
+        attr, _, raw = text.partition(operator)
+        column = SCIM_COLUMNS.get(attr.strip().lower())
+        if column is None:
+            return None
+        op = operator.strip().lower()
+        if op == "pr":
+            return column.is_not(None)
+        value = raw.strip().strip('"').strip("'").strip()
+        if not value:
+            return None
+        if column is User.active:
+            value = value.lower()
+            if value not in {"true", "false"}:
+                return None
+            expression: ColumnElement[bool] = column.is_(value == "true")
+        elif column is User.id:
+            expression = column == value
+        elif isinstance(column.type, Boolean):
+            expression = column.is_(value.lower() == "true")
+        else:
+            expression = column.ilike(f"%{value}%") if op == "ne" else column.ilike(value)
+        return ~expression if op == "ne" else expression
+    return None
+
+
+# Backwards-compatible helper retained for callers that expect a parser name.
+def scim_attribute_filter_to_sql(filter_str: str, attr_map: dict[str, str] | None = None) -> str:
+    """Validate a filter; returns only a canonical marker, never executable SQL."""
+    expression = scim_filter_to_expression(filter_str)
+    return "safe" if expression is not None else ""
+
+
+def _scim_user_resource(user: User) -> dict[str, Any]:
+    name = {
+        "formatted": user.full_name,
+        "familyName": user.full_name.split()[-1] if user.full_name else "",
+        "givenName": user.full_name.split()[0] if user.full_name else "",
+    }
+    resource: dict[str, Any] = {
+        "schemas": [SCIM_USER_SCHEMA],
+        "id": str(user.id),
+        "externalId": user.sso_provider_subject or str(user.id),
+        "userName": user.email,
+        "name": name,
+        "displayName": user.full_name,
+        "emails": [{"value": user.email, "type": "work", "primary": True}],
+        "active": bool(user.active),
+        "meta": {
+            "resourceType": "User",
+            "created": user.created_at.isoformat() if user.created_at else "",
+            "lastModified": user.updated_at.isoformat() if user.updated_at else "",
+        },
+    }
+    if user.sso_picture:
+        resource["photos"] = [{"value": user.sso_picture}]
+    return resource
+
 
 def scim_list_users(
     db: Session,
     *,
     filter: str | None = None,
-    filter_attrs: List[str] | None = None,
     start_index: int = 1,
     count: int = 10,
     sort_by: str | None = None,
-) -> Dict[str, Any]:
-    """SCIM ``GET /Users`` list response.
-
-    Returns a SCIM-compliant JSON body with ``Resources`` and pagination.
-    """
-    from sqlalchemy import select
-
+    org_id: Any = None,
+) -> dict[str, Any]:
+    """SCIM ``GET /Users`` response with parameterised filtering."""
+    start_index = max(1, int(start_index or 1))
+    count = min(100, max(1, int(count or 10)))
     stmt = select(User)
-    total = db.scalar(func.count(User.id))
-
-    # Apply simple filter if provided
-    if filter:
-        # Map SCIM attribute names to DB column names via a simple dict
-        attr_map = {
-            "userName": "user_name",  # would be a column; for now we skip
-            "familyName": "full_name",
-            "givenName": "",  # no separate column
-            "emails": "",
-        }
-        sql_cond = scim_attribute_filter_to_sql(filter, attr_map)
-        if sql_cond:
-            stmt = stmt.where(func.sql(sql_cond))  # type: ignore[arg-type]
-
-    # Order by meta.lastModified desc (freshest first)
-    stmt = stmt.order_by(func.coalesce(User.updated_at, User.created_at).desc())
-
-    # Pagination
-    offset = (start_index - 1) * count
-    stmt = stmt.offset(offset).limit(count)
-
-    users = db.scalars(stmt).all()
-    resources = [_scim_user_resource(u) for u in users]
-
+    count_stmt = select(func.count(User.id))
+    if org_id is not None:
+        stmt = stmt.where(User.org_id == org_id)
+        count_stmt = count_stmt.where(User.org_id == org_id)
+    expression = scim_filter_to_expression(filter)
+    if expression is not None:
+        stmt = stmt.where(expression)
+        count_stmt = count_stmt.where(expression)
+    sort_column = {
+        "username": User.email,
+        "emails": User.email,
+        "active": User.active,
+        "name.formatted": User.full_name,
+    }.get((sort_by or "").lower(), func.coalesce(User.updated_at, User.created_at))
+    stmt = stmt.order_by(sort_column.asc()).offset((start_index - 1) * count).limit(count)
+    total = int(db.scalar(count_stmt) or 0)
+    resources = [_scim_user_resource(user) for user in db.scalars(stmt).all()]
     return {
-        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
-        "totalTotal": total,
+        "schemas": [SCIM_LIST_SCHEMA],
+        "totalResults": total,
         "startIndex": start_index,
-        "count": len(resources),
+        "itemsPerPage": len(resources),
         "Resources": resources,
     }
 
 
-def _scim_user_resource(user: User) -> Dict[str, Any]:
-    """Convert a User ORM row into a SCIM User resource dict."""
-    # Build name sub-object
-    name_parts: Dict[str, Any] = {}
-    for field in SCIM_NAME_FIELDS:
-        val = getattr(user, field, "") or ""
-        if val:
-            name_parts[field] = val
-
-    # Build emails list
-    emails: List[Dict[str, Any]] = []
-    # We don't have a separate Email model here; emit a primary email if available
-    if user.email:
-        emails.append({
-            "value": user.email,
-            "type": "work",
-            "primary": True,
-        })
-
-    # Build the resource
-    resource: Dict[str, Any] = {
-        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
-        "id": str(user.id),
-        "externalId": user.sso_provider_subject if user.is_sso_user else str(user.id),
-        "userName": user.email or "",
-        "name": {
-            "familyName": name_parts.get("familyName", ""),
-            "givenName": name_parts.get("givenName", ""),
-        } if name_parts else None,
-        "emails": emails,
-        "active": user.is_active,
-        "meta": {
-            "resourceType": "User",
-            "created": user.created_at.isoformat() if user.created_at else "",
-            "lastModified": user.updated_at.isoformat() if user.updated_at else user.created_at.isoformat() if user.created_at else "",
-        },
-    }
-    if user.full_name:
-        resource["name"]["formatted"] = user.full_name
-    if user.sso_picture:
-        resource["photos"] = [{"value": user.sso_picture}]
-
-    return resource
-
-
-def scim_get_user(db: Session, user_id: str) -> Optional[Dict[str, Any]]:
-    """SCIM ``GET /Users/{id}`` response."""
+def scim_get_user(db: Session, user_id: str, *, org_id: Any = None) -> dict[str, Any] | None:
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or (org_id is not None and user.org_id != org_id):
         return None
     return _scim_user_resource(user)
+
+
+def _primary_email(emails: Any) -> str:
+    for item in emails or []:
+        if isinstance(item, str) and "@" in item:
+            return item.strip().lower()
+        if isinstance(item, Mapping) and item.get("value"):
+            return str(item["value"]).strip().lower()
+    return ""
 
 
 def scim_create_user(
     db: Session,
     *,
     user_name: str,
-    emails: List[Dict[str, Any]],
+    emails: list[Any] | None = None,
     given_name: str | None = None,
     family_name: str | None = None,
-    middle_name: str | None = None,
     password: str | None = None,
-) -> Dict[str, Any]:
-    """SCIM ``POST /Users`` create response.
-
-    For SSO users, ``password`` is accepted but ignored — login is via IdP.
-    """
-    # Derive name parts
-    gn = given_name or ""
-    fn = family_name or ""
-    fm = middle_name or ""
-
-    # Find or create user by userName (email) or externalId
+    org: Organization | None = None,
+) -> dict[str, Any]:
+    """Create or update a user from a SCIM ``POST /Users`` payload."""
+    email = _primary_email(emails) or str(user_name or "").strip().lower()
+    if not email or "@" not in email:
+        raise ValueError("A valid userName or primary email is required")
+    org = org or get_organization(db)
+    if org is None:
+        raise ValueError("No organisation is configured")
     user = db.scalar(
-        select(User).where(User.user_name == user_name)
-        if user_name
-        else select(User).where(User.sso_provider_subject == user_name)
+        select(User).where(User.email == email, User.org_id == org.id)
     )
-
+    full_name = " ".join(part for part in (given_name, family_name) if part).strip() or email.split("@")[0]
     if user is None:
-        # Generate a random password if one was provided (we'll hash it but
-        # SSO login will always be the path forward)
-        pwd_hash = ""
-        if password:
-            from ..security import hash_password
-            pwd_hash = hash_password(password)
-
         user = User(
-            user_name=user_name,
-            email=emails[0]["value"] if emails else "",
-            full_name=f"{fn} {gn}".strip() if fn or gn else "SSO User",
-            password_hash=pwd_hash,
-            must_change_password=bool(password),  # force reset if password was given
+            org_id=org.id,
+            email=email,
+            full_name=full_name,
+            password_hash=hash_password(password or new_token()),
+            must_change_password=bool(password),
             role=Role.EMPLOYEE,
             is_sso_user=True,
-            sso_provider="scim_onboard",
-            sso_provider_subject=user_name,
+            sso_provider="scim",
+            sso_provider_subject=str(user_name or email),
+            active=True,
         )
         db.add(user)
-        db.flush()
     else:
-        # Update existing
-        user.user_name = user_name
-        user.email = emails[0]["value"] if emails else user.email
-        user.full_name = f"{fn} {gn}".strip() if fn or gn else user.full_name
-        if password:
-            from ..security import hash_password
-            user.password_hash = hash_password(password)
-            user.must_change_password = True
-        user.updated_at = utcnow()
-        db.flush()
-
+        user.full_name = full_name
+        if not user.is_sso_user:
+            user.is_sso_user = True
+            user.sso_provider = "scim"
+            user.sso_provider_subject = str(user_name or email)
+    user.updated_at = utcnow()
+    db.flush()
     return _scim_user_resource(user)
+
+
+def _name_value(value: Any) -> str:
+    if isinstance(value, Mapping):
+        for key in ("formatted", "givenName", "familyName"):
+            if value.get(key):
+                return str(value[key])
+    return str(value or "")
 
 
 def scim_update_user(
     db: Session,
     *,
     user_id: str,
-    operations: List[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """SCIM ``PUT /Users/{id}`` update (PATCH) response.
-
-    Supports the standard SCIM ``add``, ``replace``, ``remove`` operations
-    on known attributes.
-    """
+    operations: list[dict[str, Any]],
+    org_id: Any = None,
+) -> dict[str, Any] | None:
+    """Apply SCIM PATCH operations using the standard ``op`` key."""
     user = db.get(User, user_id)
-    if user is None:
-        return {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": user_id, "detail": "notFound"}
-
-    for op in operations:
-        op_type = op.get("operation")
-        path = op.get("path", "").lower()
-        value = op.get("value")
-
-        if op_type == "replace" and path == "emails":
-            # Replace the primary email
-            if value and isinstance(value, dict):
-                user.email = value.get("value", "")
-                user.updated_at = utcnow()
-        elif op_type == "replace" and path == "name":
-            # Replace name sub-object
-            name_val = value or {}
-            if "givenName" in name_val:
-                user.full_name = f"{name_val.get('givenName', '')} {name_val.get('familyName', '')}".strip() or user.full_name
-            if "familyName" in name_val:
-                user.full_name = f"{user.full_name} {name_val.get('familyName', '')}".strip() if user.full_name else name_val.get("familyName", "")
-            if "givenName" not in name_val and "familyName" not in name_val:
-                # fallback: set formatted name
-                user.full_name = name_val.get("formatted", user.full_name)
-            if user.full_name:
-                user.updated_at = utcnow()
-        elif op_type == "remove" and path == "emails":
-            user.email = ""
-            user.updated_at = utcnow()
-
-    db.flush()
-    return _scim_user_resource(user)
-
-
-def scim_delete_user(db: Session, user_id: str) -> Dict[str, Any]:
-    """SCIM ``DELETE /Users/{id}`` response.
-
-    SCIM spec says 200 with Resources body or 204 No Content. We return 200.
-    """
-    user = db.get(User, user_id)
-    if user is None:
-        return {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": user_id, "detail": "notFound"}
-    # Soft-delete: mark as inactive rather than hard delete
-    user.is_active = False
+    if user is None or (org_id is not None and user.org_id != org_id):
+        return None
+    for operation in operations or []:
+        if not isinstance(operation, Mapping):
+            continue
+        op = str(operation.get("op") or operation.get("operation") or "").lower()
+        path = str(operation.get("path") or "").lower()
+        value = operation.get("value")
+        if op == "replace" and path in {"active", "active eq true"}:
+            user.active = bool(value)
+        elif op == "replace" and path in {"emails", "username", "userName".lower()}:
+            email = _primary_email([value]) if path == "emails" else str(value or "").strip().lower()
+            if email and "@" in email:
+                user.email = email
+        elif op == "replace" and path in {"name", "displayname", "name.formatted"}:
+            name = _name_value(value)
+            if name:
+                user.full_name = name[:160]
+        elif op == "add" and path == "emails" and not user.email:
+            user.email = _primary_email([value])
+        elif op == "remove" and path == "active":
+            user.active = False
     user.updated_at = utcnow()
     db.flush()
     return _scim_user_resource(user)
 
 
-# ---------------------------------------------------------------------------
-# Provisioning: sync User from SCIM request
-# ---------------------------------------------------------------------------
+def scim_delete_user(db: Session, user_id: str, *, org_id: Any = None) -> dict[str, Any] | None:
+    """Soft-delete a SCIM user by marking the account inactive."""
+    user = db.get(User, user_id)
+    if user is None or (org_id is not None and user.org_id != org_id):
+        return None
+    user.active = False
+    user.updated_at = utcnow()
+    db.flush()
+    return _scim_user_resource(user)
 
-def scim_provision_user(
-    db: Session,
-    *,
-    operation: str,
-    user_data: Dict[str, Any],
-) -> Dict[str, Any]:
-    """High‑level provisioning entry point.
 
-    Maps SCIM ``operation`` one of: ``"add"``, ``"replace"``, ``"remove"``
-    to the corresponding helper.  Used by the R5 provisioning endpoint.
-    """
-    op = operation.lower()
+def scim_provision_user(db: Session, *, operation: str, user_data: dict[str, Any]) -> dict[str, Any] | None:
+    op = (operation or "").lower()
+    payload = user_data or {}
     if op == "query":
-        return scim_list_users(db)
-    elif op == "create":
+        return scim_list_users(db, filter=payload.get("filter"))
+    if op == "create":
+        name = payload.get("name") or {}
         return scim_create_user(
             db,
-            user_name=user_data.get("userName", ""),
-            emails=user_data.get("emails", []),
-            given_name=user_data.get("name", {}).get("givenName") if isinstance(user_data.get("name"), dict) else None,
-            family_name=user_data.get("name", {}).get("familyName") if isinstance(user_data.get("name"), dict) else None,
+            user_name=payload.get("userName", ""),
+            emails=payload.get("emails", []),
+            given_name=name.get("givenName") if isinstance(name, Mapping) else None,
+            family_name=name.get("familyName") if isinstance(name, Mapping) else None,
         )
-    elif op == "patch":
-        return scim_update_user(db, user_id=user_data.get("id", ""), operations=user_data.get("Operations", []))
-    elif op == "delete":
-        return scim_delete_user(db, user_data.get("id", ""))
-    elif op == "get":
-        return scim_get_user(db, user_data.get("id", ""))
+    if op == "patch":
+        return scim_update_user(
+            db, user_id=payload.get("id", ""), operations=payload.get("Operations", [])
+        )
+    if op == "delete":
+        return scim_delete_user(db, payload.get("id", ""))
+    if op == "get":
+        return scim_get_user(db, payload.get("id", ""))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# OIDC helpers
+# ---------------------------------------------------------------------------
+
+def sso_login_url(state: str) -> str:
+    """Build the provider authorization URL with a CSRF state value."""
+    settings = get_settings()
+    if not settings.sso_authorization_endpoint or not settings.sso_client_id:
+        raise ValueError("OIDC authorization endpoint and client ID are required")
+    redirect = settings.sso_redirect_url or f"{settings.base_url}/sso/callback"
+    params = {
+        "response_type": "code",
+        "client_id": settings.sso_client_id,
+        "redirect_uri": redirect,
+        "scope": settings.sso_scope,
+        "state": state,
+    }
+    separator = "&" if "?" in settings.sso_authorization_endpoint else "?"
+    return settings.sso_authorization_endpoint + separator + urllib.parse.urlencode(params)
+
+
+def sso_logout_url() -> str | None:
+    settings = get_settings()
+    if not settings.sso_enabled or not settings.sso_provider:
+        return None
+    base = settings.base_url.rstrip("/")
+    return f"{base}/sso/logout"
+
+
+def exchange_code_for_claims(code: str) -> dict[str, Any]:
+    """Exchange an authorization code and fetch trusted userinfo claims."""
+    settings = get_settings()
+    if not settings.sso_token_endpoint or not settings.sso_userinfo_endpoint:
+        raise ValueError("OIDC token and userinfo endpoints are required")
+    redirect = settings.sso_redirect_url or f"{settings.base_url}/sso/callback"
+    with httpx.Client(timeout=10) as client:
+        token_response = client.post(
+            settings.sso_token_endpoint,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect,
+                "client_id": settings.sso_client_id or "",
+                "client_secret": settings.sso_client_secret or "",
+            },
+            headers={"Accept": "application/json"},
+        )
+        token_response.raise_for_status()
+        access_token = token_response.json().get("access_token")
+        if not access_token:
+            raise ValueError("OIDC token endpoint returned no access token")
+        info = client.get(
+            settings.sso_userinfo_endpoint,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+        info.raise_for_status()
+        claims = info.json()
+    if not isinstance(claims, Mapping):
+        raise ValueError("OIDC userinfo response is invalid")
+    return dict(claims)
+
+
+def sso_upsert_user(
+    db: Session,
+    claims: Mapping[str, Any],
+    *,
+    org: Organization | None = None,
+) -> User | None:
+    """Find or create a local user from trusted IdP userinfo claims."""
+    email = _email_from_claims(claims)
+    if not email or "@" not in email:
+        return None
+    org = org or get_organization(db)
+    if org is None:
+        return None
+    subject = str(claims.get("sub") or email)
+    user = db.scalar(select(User).where(User.email == email, User.org_id == org.id))
+    if user is None:
+        user = User(
+            org_id=org.id,
+            email=email,
+            full_name=_display_name_from_claims(claims)[:160],
+            password_hash=hash_password(new_token()),
+            role=Role.EMPLOYEE,
+            active=True,
+            is_sso_user=True,
+            sso_provider=settings_provider(),
+            sso_provider_subject=subject,
+            sso_picture=str(claims.get("picture"))[:500] if claims.get("picture") else None,
+        )
+        db.add(user)
     else:
-        return {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": "", "detail": f"unsupported operation: {op}"}
+        user.is_sso_user = True
+        user.sso_provider = settings_provider()
+        user.sso_provider_subject = subject
+        if claims.get("picture"):
+            user.sso_picture = str(claims["picture"])[:500]
+        user.full_name = _display_name_from_claims(claims)[:160]
+        user.updated_at = utcnow()
+    user.last_login_at = datetime.now(timezone.utc)
+    db.flush()
+    return user
 
 
-# ---------------------------------------------------------------------------
-# Exported for main.py / api/v1.py wiring
-# ---------------------------------------------------------------------------
+def settings_provider() -> str:
+    return get_settings().sso_provider or "oidc"
+
 
 __all__ = [
-    "sso_upsert_user",
-    "sso_verify_id_token",
-    "sso_login_url",
-    "sso_logout_url",
-    "sso_auth_middleware",
+    "SCIM_USER_SCHEMA",
+    "SCIM_LIST_SCHEMA",
     "_display_name_from_claims",
+    "scim_filter_to_expression",
+    "scim_attribute_filter_to_sql",
     "scim_list_users",
     "scim_get_user",
     "scim_create_user",
     "scim_update_user",
     "scim_delete_user",
     "scim_provision_user",
-    "scim_attribute_filter_to_sql",
-    "_display_name_from_claims",
+    "sso_login_url",
+    "sso_logout_url",
+    "exchange_code_for_claims",
+    "sso_upsert_user",
 ]

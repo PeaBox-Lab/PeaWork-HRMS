@@ -103,23 +103,36 @@ def session_scope() -> Iterator[Session]:
 def get_db() -> Iterator[Session]:
     """FastAPI dependency: one transaction per request, commit on success."""
     session = get_session_factory()()
+    _count_connection("opened")
     try:
         yield session
         session.commit()
+        _count_connection("committed")
     except Exception:
         session.rollback()
+        _count_connection("rolled_back")
         raise
     finally:
         session.close()
+        _count_connection("closed")
+
+
+def _count_connection(state: str) -> None:
+    try:
+        from .metrics import DB_CONNECTIONS_TOTAL
+
+        DB_CONNECTIONS_TOTAL.labels(state).inc()
+    except Exception:  # metrics must never break a request
+        pass
 
 
 def create_all() -> None:
-    from . import models  # noqa: F401  (register mappings)
+    from . import expansion, models  # noqa: F401  (register mappings)
 
     Base.metadata.create_all(get_engine())
 
 
 def drop_all() -> None:
-    from . import models  # noqa: F401
+    from . import expansion, models  # noqa: F401
 
     Base.metadata.drop_all(get_engine())

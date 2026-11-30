@@ -33,6 +33,35 @@ python -m uvicorn peawork.main:app --reload --port 8090
 Open <http://127.0.0.1:8090>. Demo login: `employee@example.com` /
 `EmployeeDemo123!` (manager: `manager@example.com` / `ManagerDemo123!`).
 
+### Full HRMS module catalogue (v2.2)
+
+The primary app now includes 27 additional organisation-scoped modules driven by
+a declarative registry: recruitment (requisitions, candidates, interviews,
+offers), e-signatures, exit interviews, assets, expense claims, learning,
+surveys, grievances, health & safety, consent/DSAR, compensation cycles and
+reviews, workforce plans, analytics snapshots, scheduled reports, API keys,
+webhooks and a cross-module approval inbox.
+
+Explore them at `/modules`, `/approvals` and `/analytics`, or through the
+versioned API at `/api/v2/modules`. See
+[`docs/MARKET_REQUIREMENTS_2026.md`](docs/MARKET_REQUIREMENTS_2026.md) and
+[`docs/RELEASE_NOTES_2.2.0.md`](docs/RELEASE_NOTES_2.2.0.md).
+
+### Region packs (top 10 economies)
+
+Configurable country defaults for the US, China, Germany, Japan, UK, India,
+France, Russia, Italy and Brazil cover payroll bands, social contributions,
+statutory leave and generated public holidays. Browse `/regions` or query
+`/api/v2/regions`; see [`docs/REGION_PACKS_2026.md`](docs/REGION_PACKS_2026.md).
+
+### Windows desktop launcher
+
+`install.bat` now installs v2 dependencies, applies migrations, creates a
+desktop shortcut and starts the server in the background with **no visible
+console window**. Use the `PeaWork HRMS` shortcut to start and
+`PeaWork HRMS - Stop` to stop it. See
+[`docs/DESKTOP_LAUNCHER.md`](docs/DESKTOP_LAUNCHER.md).
+
 ### Sample data, bulk import and Excel reports
 
 The admin area now ships three data-management features:

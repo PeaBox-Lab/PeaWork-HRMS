@@ -112,6 +112,12 @@ def create_backup(label: str | None = None) -> dict[str, Any]:
     path = base / filename
     path.write_bytes(data)
 
+    from .metrics import BACKUP_COUNT, BACKUP_SIZE_BYTES, PITR_ENABLED
+
+    BACKUP_COUNT.labels(label or "manual").inc()
+    BACKUP_SIZE_BYTES.observe(len(data))
+    PITR_ENABLED.set(1 if settings.pitr_enabled else 0)
+
     backup = {
         "filename": filename,
         "size": path.stat().st_size,
@@ -127,6 +133,9 @@ def create_backup(label: str | None = None) -> dict[str, Any]:
 
             storage.put_object(f"backups/{filename}", data, "application/octet-stream")
             backup["replicated"] = True
+            from .metrics import BACKUP_REPLICATED
+
+            BACKUP_REPLICATED.inc()
         except Exception:
             backup["replicated"] = False
 

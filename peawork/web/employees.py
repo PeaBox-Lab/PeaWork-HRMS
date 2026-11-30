@@ -4,8 +4,8 @@ from datetime import date
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi.responses import RedirectResponse
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ from ..services import audit, policy
 from ..services.documents import (
     acknowledge_document,
     delete_document,
-    file_path,
+    document_bytes,
     get_document,
     list_documents,
     save_document,
@@ -444,7 +444,7 @@ def document_download(
 ):
     try:
         document = get_document(db, actor=user, document_id=document_id)
-        path = file_path(document)
+        data = document_bytes(document)
     except DomainError as exc:
         return render(
             request,
@@ -462,11 +462,13 @@ def document_download(
         details={"filename": document.filename},
         request=request,
     )
-    return FileResponse(
-        path,
+    return Response(
+        content=data,
         media_type=document.content_type,
-        filename=document.filename,
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": f'attachment; filename="{document.filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

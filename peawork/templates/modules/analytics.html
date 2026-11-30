@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Analytics · PeaWork HRMS{% endblock %}
+{% block heading %}People analytics{% endblock %}
+{% block subheading %}Live record counts across every module{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1>Analytics overview</h1><p>Operational metrics generated directly from live HR data.</p></div>
+  <div class="actions"><a class="btn btn--ghost" href="/modules">All modules</a></div>
+</div>
+<div class="grid grid--4">
+  <div class="card stat"><span class="stat__label">Pending approvals</span><span class="stat__value">{{ analytics.approvals_pending }}</span></div>
+  <div class="card stat"><span class="stat__label">Tracked modules</span><span class="stat__value">{{ analytics.modules|length }}</span></div>
+  <div class="card stat"><span class="stat__label">Total records</span><span class="stat__value">{{ analytics.modules.values()|sum(attribute='total') }}</span></div>
+  <div class="card stat"><span class="stat__label">Privacy requests</span><span class="stat__value">{{ analytics.modules.get('dsar_requests', {}).get('total', 0) }}</span></div>
+</div>
+{% for category, entries in analytics.modules.items() %}
+  {% if loop.first %}<section class="section card"><div class="card__header"><h2>By module</h2></div><div class="table-wrap"><table class="data"><thead><tr><th>Module</th><th>Records</th><th>Status breakdown</th></tr></thead><tbody>{% endif %}
+  <tr>
+    <td><a href="/modules/{{ category }}">{{ entries.label }}</a></td>
+    <td><strong>{{ entries.total }}</strong></td>
+    <td>
+      {% for status, count in entries.get('by_status', {}).items() %}
+        <span class="badge">{{ status|replace('_', ' ')|title }}: {{ count }}</span>
+      {% else %}<span class="muted">—</span>{% endfor %}
+    </td>
+  </tr>
+  {% if loop.last %}</tbody></table></div></section>{% endif %}
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Billing · PeaWork HRMS{% endblock %}
+{% block subheading %}{{ organization.name if organization else 'Subscription' }}{% endblock %}
+{% block content %}
+<div class="grid grid--main">
+  <div class="card">
+    <div class="card__header"><h2>Subscription</h2><span class="spacer"></span><span class="badge">{{ current_plan }}</span></div>
+    {% if error_message %}<div class="alert alert--danger" role="alert">{{ error_message }}</div>{% endif %}
+    {% if flash %}<div class="alert alert--success" role="status">{{ flash }}</div>{% endif %}
+    <div class="kv"><span>Plan</span><strong>{{ usage.plan_name }}</strong></div>
+    <div class="kv"><span>Currency</span><strong>{{ organization.currency if organization else '' }}</strong></div>
+    <div class="kv"><span>Overage</span><strong>{{ 'Yes' if usage.overage.has_overage else 'No' }}</strong></div>
+    <table class="table">
+      <thead><tr><th>Metric</th><th>Current</th><th>Limit</th></tr></thead>
+      <tbody>
+        {% for metric, limit in usage.limits.items() %}
+        <tr><td>{{ metric }}</td><td>{{ usage.current.get('api_calls_today' if metric == 'api_calls_per_day' else metric, 0) }}</td><td>{{ limit }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <div class="card__header"><h2>Change plan</h2></div>
+    <form method="post" action="/admin/billing">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <div class="field field--full">
+        <label for="plan_code">Plan</label>
+        <select id="plan_code" name="plan_code">
+          {% for plan in plans %}<option value="{{ plan.code }}" {% if plan.code == current_plan %}selected{% endif %}>{{ plan.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="form-actions"><button class="btn" type="submit">Save plan</button></div>
+    </form>
+    <p class="small muted">Billing state is stored per organisation. External payment providers are not yet integrated.</p>
+  </div>
+</div>
+{% endblock %}

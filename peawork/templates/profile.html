@@ -54,6 +54,23 @@
     </div>
 
     <div class="card">
+      <div class="card__header"><h2>Two-factor authentication</h2></div>
+      <p class="muted">Status: {% if user.mfa_enabled %}enabled{% else %}not enabled{% endif %}</p>
+      {% if user.mfa_enabled %}
+        <form method="post" action="/mfa/disable">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <div class="field">
+            <label for="mfa_password">Current password</label>
+            <input id="mfa_password" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="form-actions"><button class="btn btn--ghost" type="submit">Disable MFA</button></div>
+        </form>
+      {% else %}
+        <p class="muted">Sign out and sign in again to enrol through the MFA setup flow.</p>
+      {% endif %}
+    </div>
+
+    <div class="card">
       <div class="card__header"><h2>Change password</h2></div>
       <form method="post" action="/profile/password">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">

@@ -5,7 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from peawork import models  # noqa: F401  (register all mappings)
+from peawork import expansion, models  # noqa: F401  (register all mappings)
 from peawork.config import get_settings
 from peawork.db import Base
 

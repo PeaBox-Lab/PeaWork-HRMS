@@ -323,6 +323,22 @@ textarea { min-height: 88px; resize: vertical; }
   .calendar td { height: 70px; }
   .calendar .event, .calendar .holiday { font-size: .62rem; }
 }
+/* v3 expansion modules */
+.module-card { display: flex; flex-direction: column; gap: .45rem; text-decoration: none; transition: transform .15s ease, box-shadow .15s ease; }
+.module-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+.module-card strong { color: var(--text); }
+.module-card__meta { display: flex; gap: .35rem; flex-wrap: wrap; margin-top: auto; }
+.detail-list { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; gap: .55rem 1rem; margin: 0; font-size: .9rem; }
+.detail-list dt { color: var(--muted); font-weight: 600; }
+.detail-list dd { margin: 0; word-break: break-word; }
+.section__title { margin: 1.4rem 0 .7rem; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: .55rem 0; border-bottom: 1px solid var(--border); }
+.list li:last-child { border-bottom: none; }
+details.section > summary { cursor: pointer; padding: 1rem 1.25rem; font-weight: 700; }
+details.section > form { padding: 0 1.25rem 1.25rem; }
+input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+
 @media print {
   .sidebar, .topbar__actions, .menu-button, .filters, .form-actions { display: none !important; }
   .main { display: block; }

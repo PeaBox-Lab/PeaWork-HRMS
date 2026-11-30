@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ spec.label }} #{{ record.id }} · PeaWork HRMS{% endblock %}
+{% block heading %}{{ spec.label }} #{{ record.id }}{% endblock %}
+{% block subheading %}Created {{ record.created_at|datetime }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1>{{ spec.label }} record</h1><p>{{ spec.description }}</p></div>
+  <div class="actions">
+    <span class="badge badge--active">{{ current_status|replace('_', ' ')|title }}</span>
+    <a class="btn btn--ghost" href="/modules/{{ spec.key }}">Back to {{ spec.label | lower }}</a>
+  </div>
+</div>
+
+<div class="grid grid--2">
+  <section class="section card">
+    <div class="card__header"><h2>Details</h2></div>
+    <dl class="detail-list">
+      {% for item in spec.fields %}
+        {% set value = record|attr(item.name) %}
+        <dt>{{ item.title }}</dt>
+        <dd>
+          {%- if item.kind == 'd' -%}{{ value|date }}
+          {%- elif item.kind == 'dt' -%}{{ value|datetime }}
+          {%- elif item.kind == 'b' -%}{{ 'Yes' if value else 'No' }}
+          {%- elif item.kind == 'j' -%}<code>{{ value|tojson if value else '—' }}</code>
+          {%- elif item.kind == 'm' -%}{{ value|money(org.currency if org else 'USD') }}
+          {%- else -%}{{ value if value is not none and value != '' else '—' }}
+          {%- endif -%}
+        </dd>
+      {% endfor %}
+    </dl>
+  </section>
+
+  <div>
+    {% if can_manage and next_statuses %}
+      <section class="section card">
+        <div class="card__header"><h2>Change status</h2></div>
+        <form method="post" action="/modules/{{ spec.key }}/{{ record.id }}/transition" class="form-grid">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <label class="field">
+            <span>Move to</span>
+            <select name="to_status" required>
+              {% for option in next_statuses %}<option value="{{ option }}">{{ option|replace('_', ' ')|title }}</option>{% endfor %}
+            </select>
+          </label>
+          <div class="form-actions"><button class="btn" type="submit">Update status</button></div>
+        </form>
+        <p class="muted small">Allowed from <strong>{{ current_status }}</strong>: {{ next_statuses|join(', ') }}</p>
+      </section>
+    {% endif %}
+
+    {% if tasks %}
+      <section class="section card">
+        <div class="card__header"><h2>Approvals</h2></div>
+        <ul class="list">
+          {% for task in tasks %}
+            <li><a href="/approvals">{{ task.title }}</a> — <span class="badge">{{ task.status }}</span></li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
+    {% if can_delete %}
+      <section class="section card">
+        <div class="card__header"><h2>Danger zone</h2></div>
+        <form method="post" action="/modules/{{ spec.key }}/{{ record.id }}/delete" class="inline-form">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button class="btn btn--danger" type="submit" onclick="return confirm('Delete this record?')">Delete record</button>
+        </form>
+      </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

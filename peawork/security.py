@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import hmac
 import secrets
 import struct
@@ -113,27 +114,19 @@ def _base32_decode(secret: str) -> bytes:
     return base64.b32decode(secret.upper())
 
 
-def compute_totp(secret: str, interval: int = 30, digits: int = 6) -> str:
-    """Compute a TOTP value per RFC 6238.
-
-    Args:
-        secret: Base32-encoded secret key
-        interval: Time step in seconds (default 30)
-        digits: Number of digits in the OTP (default 6)
-
-    Returns:
-        A string of <digits> numeric characters.
-    """
+def compute_totp_at(secret: str, step: int, digits: int = 6) -> str:
+    """Compute a TOTP for an explicit RFC 6238 time step."""
     secret_bytes = _base32_decode(secret)
-    steps = int(time.time()) // interval
-    counter = steps.to_bytes(8, byteorder="big")
-    hmac_sha1 = hmac.new(secret_bytes, counter, hashlib.sha1).digest()
-    offset = hmac_sha1[-1] & 0xF
-    code = hmac_sha1[offset:offset + 4]
-    code_int = struct.unpack(">I", code)[0]
-    code_int = code_int & 0x7FFFFFFF
-    code_int = code_int % (10 ** digits)
-    return str(code_int).zfill(digits)
+    counter = int(step).to_bytes(8, byteorder="big")
+    digest = hmac.new(secret_bytes, counter, hashlib.sha1).digest()
+    offset = digest[-1] & 0xF
+    code_int = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return str(code_int % (10 ** digits)).zfill(digits)
+
+
+def compute_totp(secret: str, interval: int = 30, digits: int = 6) -> str:
+    """Compute a TOTP value per RFC 6238 for the current time step."""
+    return compute_totp_at(secret, int(time.time()) // interval, digits)
 
 
 def compute_hotp(secret: str, counter: int, digits: int = 6) -> str:
@@ -180,43 +173,66 @@ def generate_backup_codes(count: int = 8, digits: int = 8) -> list[str]:
 # MFA Enforcement
 # ---------------------------------------------------------------------------
 
-def enforce_mfa(user) -> bool:
-    """Check if MFA is enforced for this user.
+MFA_EXEMPT_ROLES = frozenset({"admin", "super_admin", "hr"})
 
-    Returns True if MFA is required for this user's next login.
-    - Admins and HR are always exempt.
-    - Users with mfa_enabled=true must complete MFA on next login.
-    - Users without mfa_enabled are exempt unless enforced at org level.
-    """
-    # Admins and HR are always exempt from MFA
-    from .domain import Role
-    if user.role in {Role.ADMIN, Role.SUPER_ADMIN, Role.HR}:
+
+def mfa_enrolled(user) -> bool:
+    return bool(getattr(user, "mfa_enabled", False) and getattr(user, "mfa_secret", None))
+
+
+def mfa_enrollment_required(user, org=None) -> bool:
+    """True when the organisation mandates MFA and the user has not enrolled."""
+    from .features import feature_enabled
+
+    if str(getattr(user, "role", "")).lower() in MFA_EXEMPT_ROLES:
         return False
+    return feature_enabled("mfa_required", org) and not mfa_enrolled(user)
 
-    # If user has mfa_enabled=true, MFA is required
-    if user.mfa_enabled:
+
+def enforce_mfa(user, org=None) -> bool:
+    """True when this user's next login must complete an MFA challenge."""
+    if mfa_enrolled(user):
         return True
+    return mfa_enrollment_required(user, org)
 
+
+def verify_mfa_token(user, token: str, *, window: int = 1) -> bool:
+    """Verify a 6-digit TOTP, accepting one adjacent time step of clock drift.
+
+    Only a stored secret is required here: the enrollment flow must be able to
+    verify the first code before ``mfa_enabled`` is switched on.  Login routes
+    separately require :func:`mfa_enrolled` before accepting a challenge.
+    """
+    if not getattr(user, "mfa_secret", None):
+        return False
+    token = str(token or "").strip()
+    if not token.isdigit():
+        return False
+    step = int(time.time()) // 30
+    for offset in range(-window, window + 1):
+        if hmac.compare_digest(compute_totp_at(user.mfa_secret, step + offset), token):
+            return True
     return False
 
 
-def verify_mfa_token(user, token: str) -> bool:
-    """Verify an MFA TOTP token for the given user.
-
-    Args:
-        user: The User object
-        token: The 6-digit TOTP token string
-
-    Returns:
-        True if the token is valid, False otherwise.
-    """
-    from datetime import timezone as dt_timezone
-
-    if not user.mfa_secret:
+def verify_mfa_backup_code(user, code: str) -> bool:
+    """Consume a one-time backup code using constant-time comparison."""
+    stored = getattr(user, "mfa_backup_codes", None)
+    if not stored:
         return False
-
-    expected = compute_totp(user.mfa_secret, interval=30, digits=6)
-    return hmac.compare_digest(expected, str(token))
+    try:
+        codes = json.loads(stored)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(codes, list):
+        return False
+    candidate = str(code or "").strip()
+    for index, expected in enumerate(codes):
+        if hmac.compare_digest(str(expected), candidate):
+            codes.pop(index)
+            user.mfa_backup_codes = json.dumps(codes)
+            return True
+    return False
 
 
 def generate_mfa_backup_code(user, used: bool = True) -> str | None:
@@ -267,9 +283,13 @@ __all__ = [
     "constant_time_equals",
     "client_ip",
     "compute_totp",
+    "compute_totp_at",
     "compute_hotp",
     "generate_backup_codes",
+    "mfa_enrolled",
+    "mfa_enrollment_required",
     "enforce_mfa",
     "verify_mfa_token",
+    "verify_mfa_backup_code",
     "generate_mfa_backup_code",
 ]

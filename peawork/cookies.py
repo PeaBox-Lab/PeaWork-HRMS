@@ -38,3 +38,24 @@ def clear_auth_cookies(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         settings.csrf_cookie_name, path="/", domain=settings.cookie_domain
     )
+    clear_mfa_cookie(response, settings)
+
+
+MFA_COOKIE_NAME = "pw_mfa_pending"
+
+
+def set_mfa_cookie(response: Response, settings: Settings, *, token: str) -> None:
+    response.set_cookie(
+        MFA_COOKIE_NAME,
+        token,
+        max_age=settings.mfa_challenge_minutes * 60,
+        httponly=True,
+        secure=settings.secure_cookies,
+        samesite="lax",
+        path="/mfa",
+        domain=settings.cookie_domain,
+    )
+
+
+def clear_mfa_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(MFA_COOKIE_NAME, path="/mfa", domain=settings.cookie_domain)

@@ -17,6 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from .regions import get_region
+
 REFERENCE_YEAR = "2026-reference"
 
 
@@ -490,14 +492,110 @@ USA = CountryProfile(
 )
 
 
+def _profile_from_region_pack(
+    code: str,
+    *,
+    region: str,
+    languages: tuple[str, ...],
+    filings: tuple[str, ...],
+    benefits_note: str,
+    payroll_note: str,
+) -> CountryProfile:
+    """Build a country profile from a top-10 economy pack.
+
+    The region pack supplies structure and reference rates; actual payroll rates
+    still belong in versioned ``StatutoryRuleVersion`` rows.
+    """
+    pack = get_region(code)
+    if pack is None:
+        raise ValueError(f"No region pack for {code}")
+    schemes: list[StatutoryScheme] = []
+    for contribution in pack.social_contributions:
+        slug = "".join(char if char.isalnum() else "_" for char in contribution.name.lower())
+        schemes.append(
+            StatutoryScheme(
+                code="_".join(slug.split())[:40],
+                name=contribution.name,
+                employee_rate=contribution.employee_rate * 100,
+                employer_rate=contribution.employer_rate * 100,
+                wage_ceiling=contribution.annual_ceiling,
+                note="Reference rate from the region pack; confirm before production payroll.",
+            )
+        )
+    schemes.append(
+        StatutoryScheme(
+            code="income_tax",
+            name=f"{pack.name} income tax",
+            note=pack.tax_note,
+        )
+    )
+    return CountryProfile(
+        code=pack.code,
+        name=pack.name,
+        region=region,
+        currency=pack.currency,
+        timezone=pack.timezone,
+        languages=languages,
+        tax_year_start=(1, 1),
+        pay_frequencies=(pack.payroll_frequency,),
+        statutory_leave_days=pack.leave.annual_days,
+        schemes=tuple(schemes),
+        filings=filings,
+        benefits_note=benefits_note,
+        payroll_note=payroll_note,
+    )
+
+
+# The remaining top-10 economies are derived from their region packs so the
+# country metadata API, benefits eligibility and employee country validation
+# all recognise them consistently.
+CHINA = _profile_from_region_pack(
+    "CN",
+    region="Asia",
+    languages=("en", "zh"),
+    filings=("Individual income tax withholding", "Annual reconciliation"),
+    benefits_note="Statutory pension, medical, unemployment and housing-fund enrolment apply by city.",
+    payroll_note="Social-insurance bases and housing-fund rates vary by municipality.",
+)
+JAPAN = _profile_from_region_pack(
+    "JP",
+    region="Asia",
+    languages=("en", "ja"),
+    filings=("Withholding tax", "Year-end adjustment"),
+    benefits_note="Health insurance, employees' pension and employment insurance are statutory.",
+    payroll_note="Local residence tax is assessed separately from national income tax.",
+)
+RUSSIA = _profile_from_region_pack(
+    "RU",
+    region="Europe",
+    languages=("en", "ru"),
+    filings=("2-NDFL", "6-NDFL"),
+    benefits_note="Mandatory social contributions and regional coefficients are configured per entity.",
+    payroll_note="Progressive PIT rates are applied on cumulative income from 2025.",
+)
+BRAZIL = _profile_from_region_pack(
+    "BR",
+    region="Americas",
+    languages=("en", "pt"),
+    filings=("eSocial", "GFIP", "IRPF withholding"),
+    benefits_note="FGTS deposits and INSS cover are statutory; transports and meal benefits are common.",
+    payroll_note="INSS bands, IRPF deductions and dependent allowances require rule versions.",
+)
+
+
 COUNTRY_PROFILES: dict[str, CountryProfile] = {
     **EUROPE,
     "IN": INDIA,
     "US": USA,
+    "CN": CHINA,
+    "JP": JAPAN,
+    "RU": RUSSIA,
+    "BR": BRAZIL,
 }
 
-# Ordered list used for UI selectors and API responses.
-COUNTRY_ORDER: tuple[str, ...] = tuple(EUROPE) + ("IN", "US")
+# Ordered list used for UI selectors and API responses.  GDP order is kept for
+# the newly added packs so the selector reflects the 2026 top-10 ranking.
+COUNTRY_ORDER: tuple[str, ...] = tuple(EUROPE) + ("IN", "US", "CN", "JP", "RU", "BR")
 
 
 def normalize_country(code: str | None) -> str:

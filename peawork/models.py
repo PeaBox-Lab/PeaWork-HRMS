@@ -109,6 +109,10 @@ class Organization(TimestampMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
     address: Mapped[str | None] = mapped_column(Text)
     logo_key: Mapped[str | None] = mapped_column(String(255))
+    # Per-tenant feature switches (sso, scim, mfa_required, billing, ...).
+    features: Mapped[dict[str, bool]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
 
     departments: Mapped[list["Department"]] = relationship(back_populates="organization")
     employees: Mapped[list["Employee"]] = relationship(back_populates="organization")
@@ -145,6 +149,12 @@ class User(TimestampMixin, Base):
         ForeignKey("employees.id", ondelete="SET NULL"), index=True
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_sso_user: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    sso_provider: Mapped[str | None] = mapped_column(String(40))
+    sso_provider_subject: Mapped[str | None] = mapped_column(String(255), index=True)
+    sso_picture: Mapped[str | None] = mapped_column(String(500))
 
     employee: Mapped["Employee | None"] = relationship(foreign_keys=[employee_id], lazy="selectin")
     sessions: Mapped[list["Session"]] = relationship(
@@ -1773,6 +1783,30 @@ class FeedbackRequest(TimestampMixin, Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class Subscription(TimestampMixin, Base):
+    """DB-backed billing plan and usage counters for one organisation."""
+
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        UniqueConstraint("org_id", name="uq_subscriptions_org"),
+        Index("ix_subscriptions_plan", "plan_code"),
+    )
+
+    id: Mapped[UUID] = uuid_pk()
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    plan_code: Mapped[str] = mapped_column(String(40), default="free", nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="active", nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(120))
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    users: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_mb: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    api_calls_today: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_reset: Mapped[date] = mapped_column(Date, default=date.today, nullable=False)
+
+
 __all__ = [
     "WorkSchedule",
     "BiometricDevice",
@@ -1835,4 +1869,5 @@ __all__ = [
     "DevelopmentGoal",
     "CalibrationRound",
     "CalibrationEntry",
+    "Subscription",
 ]

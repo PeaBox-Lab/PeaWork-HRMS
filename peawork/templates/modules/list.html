@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% macro cell(record, item) %}
+  {% set value = record|attr(item.name) %}
+  {%- if item.kind == 'd' -%}{{ value|date }}
+  {%- elif item.kind == 'dt' -%}{{ value|datetime }}
+  {%- elif item.kind == 'b' -%}{{ 'Yes' if value else 'No' }}
+  {%- elif item.kind == 'j' -%}<code class="small">{{ value|tojson if value else '—' }}</code>
+  {%- else -%}{{ value if value is not none and value != '' else '—' }}
+  {%- endif -%}
+{% endmacro %}
+{% block title %}{{ spec.label }} · PeaWork HRMS{% endblock %}
+{% block heading %}{{ spec.label }}{% endblock %}
+{% block subheading %}{{ spec.category }} · {{ total }} record{% if total != 1 %}s{% endif %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1>{{ spec.label }}</h1><p>{{ spec.description }}</p></div>
+  <div class="actions"><a class="btn btn--ghost" href="/modules">All modules</a></div>
+</div>
+
+{% if can_manage %}
+<details class="section card">
+  <summary><strong>Add {{ spec.label | lower }}</strong></summary>
+  <form method="post" action="/modules/{{ spec.key }}" class="form-grid">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% set auto = ['status', 'approved_by', 'approved_at', 'reimbursed_on', 'resolved_at', 'closed_at', 'signed_at', 'signed_name', 'ip', 'sent_at', 'accepted_at', 'consented_at', 'key_hash', 'prefix', 'secret_hash', 'last_delivery_at', 'last_used_at', 'last_run_at', 'attempts', 'delivered_at', 'error', 'fulfilled_at', 'generated_by', 'submitted_at'] %}
+    {% for item in spec.fields if item.name not in auto %}
+      <label class="field">
+        <span>{{ item.title }}{% if item.required %} <em>*</em>{% endif %}</span>
+        {% if item.options %}
+          <select name="{{ item.name }}" {% if item.required %}required{% endif %}>
+            <option value="">—</option>
+            {% for option in item.options %}<option value="{{ option }}">{{ option|replace('_', ' ')|title }}</option>{% endfor %}
+          </select>
+        {% elif item.kind == 't' or item.kind == 'j' %}
+          <textarea name="{{ item.name }}" rows="2" {% if item.required %}required{% endif %}></textarea>
+        {% elif item.kind == 'd' %}
+          <input type="date" name="{{ item.name }}">
+        {% elif item.kind == 'dt' %}
+          <input type="datetime-local" name="{{ item.name }}">
+        {% elif item.kind == 'b' %}
+          <input type="checkbox" name="{{ item.name }}" value="true">
+        {% elif item.kind in ('i', 'f', 'm') %}
+          <input type="number" name="{{ item.name }}" step="{% if item.kind == 'i' %}1{% else %}0.01{% endif %}" {% if item.required %}required{% endif %}>
+        {% else %}
+          <input type="text" name="{{ item.name }}" {% if item.required %}required{% endif %} placeholder="{% if item.kind == 'u' %}UUID{% endif %}">
+        {% endif %}
+      </label>
+    {% endfor %}
+    <div class="form-actions"><button class="btn" type="submit">Create record</button></div>
+  </form>
+</details>
+{% endif %}
+
+<div class="section card">
+  <div class="card__header">
+    <h2>Records</h2>
+    <form method="get" action="/modules/{{ spec.key }}" class="inline-form">
+      <input type="search" name="search" value="{{ search }}" placeholder="Search…" aria-label="Search">
+      {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+      <button class="btn btn--ghost btn--sm" type="submit">Search</button>
+    </form>
+  </div>
+  {% if records %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            {% for item in spec.list_columns %}<th>{{ item.title }}</th>{% endfor %}
+            {% if 'status' in spec.fields|map(attribute='name')|list %}<th>Status</th>{% endif %}
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for record in records %}
+          <tr>
+            {% for item in spec.list_columns %}<td>{{ cell(record, item) }}</td>{% endfor %}
+            {% if 'status' in spec.fields|map(attribute='name')|list %}
+              <td><span class="badge">{{ (record.status or '—')|replace('_', ' ')|title }}</span></td>
+            {% endif %}
+            <td class="right nowrap"><a class="btn btn--ghost btn--sm" href="/modules/{{ spec.key }}/{{ record.id }}">Open</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">No records yet{% if can_manage %}. Use the form above to add one.{% endif %}</p>
+  {% endif %}
+</div>
+{% endblock %}

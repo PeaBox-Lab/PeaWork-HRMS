@@ -64,6 +64,23 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V5l8-3v19M12 8h8v13M7 8h2M7 12h2M7 16h2M15 12h2M15 16h2"/></svg>
           <span>Organisation</span>
         </a>
+        <p class="nav__label">Operations</p>
+        <a class="nav__link {% if request.url.path.startswith('/modules') %}is-active{% endif %}" href="/modules">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>
+          <span>All modules</span>
+        </a>
+        <a class="nav__link {% if request.url.path.startswith('/approvals') %}is-active{% endif %}" href="/approvals">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4M12 3l8 4v6c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7z"/></svg>
+          <span>Approvals</span>
+        </a>
+        <a class="nav__link {% if request.url.path.startswith('/analytics') %}is-active{% endif %}" href="/analytics">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16v-5M11 16V7M16 16v-8M21 16v-3"/></svg>
+          <span>Analytics</span>
+        </a>
+        <a class="nav__link {% if request.url.path.startswith('/regions') %}is-active{% endif %}" href="/regions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>
+          <span>Region packs</span>
+        </a>
         {% if user.role.value in ('admin', 'hr', 'auditor') %}
           <p class="nav__label">Data</p>
           {% if user.role.value in ('admin', 'hr') %}
@@ -94,6 +111,10 @@
           <a class="nav__link {% if request.url.path.startswith('/admin/users') %}is-active{% endif %}" href="/admin/users">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 8h5M19.5 5.5v5"/></svg>
             <span>Users</span>
+          </a>
+          <a class="nav__link {% if request.url.path.startswith('/admin/billing') %}is-active{% endif %}" href="/admin/billing">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3zM3 10h18M7 15h4"/></svg>
+            <span>Billing</span>
           </a>
           <a class="nav__link {% if request.url.path.startswith('/admin/settings') %}is-active{% endif %}" href="/admin/settings">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 3h-5l-.4 3.1a7 7 0 0 0-1.7 1l-2.4-1-2 3.4L5 11a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.4 3.1h5l.4-3.1a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.5a7 7 0 0 0 .1-1z"/></svg>

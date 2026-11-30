@@ -41,6 +41,7 @@ class OrganizationOut(ORMModel):
     country_code: str
     timezone: str
     currency: str
+    features: dict[str, bool] = {}
 
 
 class UserOut(ORMModel):

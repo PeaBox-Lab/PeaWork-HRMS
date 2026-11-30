@@ -51,6 +51,7 @@ class HAManager:
                 last_heartbeat=time.time(),
                 status="healthy",
             )
+            self._emit_metrics()
 
     async def heartbeat(self, node_id: str) -> None:
         """Record a heartbeat from a node."""
@@ -58,6 +59,7 @@ class HAManager:
             if node_id in self._nodes:
                 self._nodes[node_id].last_heartbeat = time.time()
                 self._nodes[node_id].status = "healthy"
+                self._emit_metrics()
 
     async def mark_unhealthy(self, node_id: str, reason: str = "") -> None:
         """Mark a node as unhealthy."""
@@ -65,6 +67,7 @@ class HAManager:
             if node_id in self._nodes:
                 self._nodes[node_id].status = "unhealthy"
                 self._nodes[node_id].last_heartbeat = time.time()
+                self._emit_metrics()
 
     async def get_healthy_nodes(self) -> list[NodeHealth]:
         """Return all currently healthy nodes."""
@@ -79,6 +82,18 @@ class HAManager:
         """Set readiness state."""
         self._ready = ready
         self._ready_reason = reason
+        self._emit_metrics()
+
+    def _emit_metrics(self) -> None:
+        try:
+            from .metrics import HA_NODES_HEALTHY, HA_NODES_TOTAL, HA_NODES_UNHEALTHY, HA_READY
+
+            HA_NODES_TOTAL.set(len(self._nodes))
+            HA_NODES_HEALTHY.set(sum(1 for n in self._nodes.values() if n.is_healthy))
+            HA_NODES_UNHEALTHY.set(sum(1 for n in self._nodes.values() if not n.is_healthy))
+            HA_READY.set(1 if self._ready and self.settings.ha_enabled else 0)
+        except Exception:  # metrics must never break readiness
+            pass
 
     def readiness_status(self) -> dict[str, Any]:
         """Return a JSON-serializable readiness report."""
@@ -102,12 +117,21 @@ class HAManager:
         """
         while True:
             if self.settings.ha_enabled:
-                healthy = await self.get_healthy_nodes()
-                healthy_count = len(healthy)
+                stale_after = max(5, self.settings.ha_heartbeat_interval * 3)
+                cutoff = time.time() - stale_after
+                async with self._lock:
+                    for node in self._nodes.values():
+                        if node.last_heartbeat < cutoff:
+                            node.status = "unhealthy"
+                healthy_count = len(await self.get_healthy_nodes())
                 max_unhealthy = self.settings.ha_max_unhealthy_nodes
-                ready = (healthy_count >= (len(self._nodes) - max_unhealthy))
+                ready = (
+                    len(self._nodes) == 0
+                    or healthy_count >= (len(self._nodes) - max_unhealthy)
+                )
                 if ready != self._ready:
                     await self.set_ready(ready, f"Healthy nodes {healthy_count}/{len(self._nodes)}")
+                self._emit_metrics()
             await asyncio.sleep(self.settings.ha_heartbeat_interval)
 
 

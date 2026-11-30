@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -21,7 +23,11 @@ from .api import v1 as api_v1
 from .config import get_settings
 from .db import create_all, get_engine, session_scope
 from .deps import LoginRequired, PasswordChangeRequired, wants_html
+from .expansion.api import router as expansion_api
+from .expansion.web import router as expansion_web
 from .ha import get_ha_manager
+from .regions.api import router as regions_api
+from .regions.web import router as regions_web
 from .middleware import RequestContextMiddleware
 from .services.bootstrap import bootstrap, get_organization
 from .services.errors import DomainError
@@ -48,6 +54,32 @@ def _configure_logging(level: str) -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         force=True,
     )
+
+
+async def _emit_process_metrics() -> None:
+    """Periodically publish process metrics with a stdlib fallback."""
+    from .metrics import PROCESS_CPU_PERCENT, PROCESS_MEMORY_BYTES
+
+    while True:
+        try:
+            import psutil  # optional
+
+            process = psutil.Process()
+            PROCESS_CPU_PERCENT.set(process.cpu_percent(interval=None))
+            PROCESS_MEMORY_BYTES.set(process.memory_info().rss)
+        except Exception:
+            # ``resource`` is POSIX-only; the Windows desktop launcher must
+            # still start cleanly when psutil is not installed.
+            try:
+                import resource
+
+                PROCESS_MEMORY_BYTES.set(
+                    float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+                )
+            except ImportError:
+                PROCESS_MEMORY_BYTES.set(0)
+            PROCESS_CPU_PERCENT.set(0)
+        await asyncio.sleep(30)
 
 
 @asynccontextmanager
@@ -102,10 +134,20 @@ async def lifespan(app: FastAPI):
         settings.database_url.split("@")[-1],
     )
 
-    # Start a background readiness monitor
-    asyncio.create_task(ha_manager._monitor_readiness())
+    # Start background readiness + process metric tasks and clean them up on
+    # shutdown so reloads/restarts do not leave duplicate loops running.
+    monitor_task = asyncio.create_task(ha_manager._monitor_readiness())
+    process_task = asyncio.create_task(_emit_process_metrics())
+
+    from .metrics import STARTUP_TIMESTAMP
+
+    STARTUP_TIMESTAMP.set(time.time())
 
     yield
+
+    for task in (monitor_task, process_task):
+        task.cancel()
+    await asyncio.gather(monitor_task, process_task, return_exceptions=True)
 
 
 def create_app() -> FastAPI:
@@ -141,9 +183,22 @@ def create_app() -> FastAPI:
     app.include_router(web_talent.router)
     app.include_router(web_leave.router)
     app.include_router(web_org.router)
+    app.include_router(expansion_web)
+    app.include_router(regions_web)
     app.include_router(web_admin.router)
     app.include_router(api_v1.router)
     app.include_router(api_devices.router)
+    # Region routes must precede the generic /api/v2/{key} catch-all.
+    app.include_router(regions_api)
+    app.include_router(expansion_api)
+
+    # Optional identity providers: SSO and SCIM are off by default.
+    if settings.sso_enabled:
+        from .sso_routes import scim_router, sso_router
+
+        app.include_router(sso_router)
+        if settings.scim_enabled:
+            app.include_router(scim_router)
 
     # R5 — OpenTelemetry observability (no-op unless PEAWORK_OTEL_ENABLED=true)
     from .otel import init_otel as init_observability
@@ -195,7 +250,13 @@ def _install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException):
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        accept = request.headers.get("accept", "")
+        machine_request = (
+            path.startswith(("/api/", "/scim/", "/health"))
+            or ("application/json" in accept and "text/html" not in accept)
+        )
+        if machine_request:
             return _problem(exc.status_code, "Request failed", str(exc.detail))
         if exc.status_code == 401:
             return RedirectResponse("/login", status_code=303)
@@ -221,6 +282,32 @@ def _install_error_handlers(app: FastAPI) -> None:
         )
 
 
+def _ops_token_supplied(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    if header[:7].lower() == "bearer ":
+        return header[7:].strip()
+    return request.headers.get("x-metrics-token")
+
+
+def _ops_authorized(request: Request) -> bool:
+    settings = get_settings()
+    if settings.metrics_token:
+        supplied = _ops_token_supplied(request)
+        return bool(
+            supplied
+            and hmac.compare_digest(supplied, settings.metrics_token)
+        )
+    user = getattr(request.state, "user", None)
+    return user is not None and str(getattr(user, "role", "")).lower() in {
+        "admin", "super_admin"
+    }
+
+
+def _require_ops(request: Request) -> None:
+    if not _ops_authorized(request):
+        raise StarletteHTTPException(status_code=401, detail="Ops token required")
+
+
 def _install_ops_routes(app: FastAPI) -> None:
     settings = get_settings()
 
@@ -240,8 +327,13 @@ def _install_ops_routes(app: FastAPI) -> None:
         return {"status": "ok", "version": __version__}
 
     @app.get("/health/ready", tags=["ops"])
-    def health_ready():
+    async def health_ready():
         try:
+            if settings.ha_enabled and not await get_ha_manager().is_ready():
+                return JSONResponse(
+                    {"status": "not_ready", "ha": get_ha_manager().readiness_status()},
+                    status_code=503,
+                )
             with session_scope() as db:
                 db.execute(text("SELECT 1"))
                 org = get_organization(db)
@@ -263,20 +355,16 @@ def _install_ops_routes(app: FastAPI) -> None:
         manager = get_ha_manager()
         return manager.readiness_status()
 
-    @app.post("/health/ha/register", tags=["ops"])
-    def ha_register(node_id: str):
-        import asyncio
-
+    @app.post("/health/ha/register", tags=["ops"], dependencies=[Depends(_require_ops)])
+    async def ha_register(node_id: str):
         manager = get_ha_manager()
-        asyncio.create_task(manager.register_node(node_id))
+        await manager.register_node(node_id)
         return {"detail": "node registered"}
 
-    @app.post("/health/ha/heartbeat/{node_id}", tags=["ops"])
-    def ha_heartbeat(node_id: str):
-        import asyncio
-
+    @app.post("/health/ha/heartbeat/{node_id}", tags=["ops"], dependencies=[Depends(_require_ops)])
+    async def ha_heartbeat(node_id: str):
         manager = get_ha_manager()
-        asyncio.create_task(manager.heartbeat(node_id))
+        await manager.heartbeat(node_id)
         return {"detail": "heartbeat recorded"}
 
     # Backup/DR routes (if enabled)
@@ -300,19 +388,19 @@ def _install_ops_routes(app: FastAPI) -> None:
                 "retention_days": settings.backup_retention_days,
             }
 
-        @app.get("/health/dr/backups", tags=["ops"])
+        @app.get("/health/dr/backups", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_list_backups():
             return _list_backups()
 
-        @app.post("/health/dr/backups", tags=["ops"])
+        @app.post("/health/dr/backups", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_create_backup(label: str = "manual"):
             return _create_backup(label=label)
 
-        @app.post("/health/dr/backups/{filename}/restore", tags=["ops"])
+        @app.post("/health/dr/backups/{filename}/restore", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_restore_backup(filename: str):
             return _restore_backup(filename)
 
-        @app.delete("/health/dr/backups/{filename}", tags=["ops"])
+        @app.delete("/health/dr/backups/{filename}", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_delete_backup(filename: str):
             _delete_backup(filename)
             return {"detail": "backup deleted"}
@@ -321,7 +409,7 @@ def _install_ops_routes(app: FastAPI) -> None:
         def dr_pitr_status():
             return _pitr_status()
 
-        @app.post("/health/dr/cleanup", tags=["ops"])
+        @app.post("/health/dr/cleanup", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_cleanup(backup_days: int | None = None, wal_days: int | None = None):
             backups_deleted = cleanup_old_backups(backup_days)
             wal_deleted = cleanup_old_wal_files(wal_days)
@@ -333,7 +421,7 @@ def _install_ops_routes(app: FastAPI) -> None:
 
         from .backup import pitr_recover
 
-        @app.post("/health/dr/pitr/recover", tags=["ops"])
+        @app.post("/health/dr/pitr/recover", tags=["ops"], dependencies=[Depends(_require_ops)])
         def dr_pitr_recover(backup_filename: str, target_time: str | None = None):
             return pitr_recover(backup_filename, target_time=target_time)
 
@@ -341,10 +429,8 @@ def _install_ops_routes(app: FastAPI) -> None:
     def metrics(request: Request):
         settings = get_settings()
         if settings.metrics_token:
-            supplied = request.headers.get("x-metrics-token") or request.headers.get(
-                "authorization", ""
-            ).removeprefix("Bearer ").strip()
-            if supplied != settings.metrics_token:
+            supplied = _ops_token_supplied(request)
+            if not supplied or not hmac.compare_digest(supplied, settings.metrics_token):
                 return _problem(401, "Unauthorized", "A valid metrics token is required")
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
