@@ -71,6 +71,12 @@ loan lifecycle: create, list, disburse (creates an off-cycle run), and record
 repayments. Outstanding balances persist across runs and can be queried via the
 API. See [`/api/v1/loans`](/api/v1/loans) for details.
 
+A year-to-date earnings/tax ledger accumulates org-scoped, currency-keyed
+totals per employee and tax year from finalized/paid payslips. `/api/v1/ytd`
+and `/api/v1/ytd/{employee_id}/annual-totals` expose YTD and annual figures for
+reporting and annual statutory filings; `POST /api/v1/ytd/rebuild` recomputes
+the ledger from source payslips. See [`docs/YTD_LEDGER.md`](docs/YTD_LEDGER.md).
+
 
 ### Windows desktop launcher
 

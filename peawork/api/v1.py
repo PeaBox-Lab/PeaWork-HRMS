@@ -61,6 +61,7 @@ from ..services.employees import (
     update_employee,
 )
 from ..services import loans as loans_service
+from ..services import ytd as ytd_service
 from ..services.errors import ConflictError, NotFoundError, ValidationError
 from ..services.leave import (
     balances_for,
@@ -779,7 +780,9 @@ def api_loan_create(
 ):
     employee_id = payload.get("employee_id")
     data = {k: payload[k] for k in ("loan_type", "principal", "currency", "monthly_repayment",
-                                      "next_repayment_due", "status", "notes")}
+                                      "next_repayment_due", "status", "notes") if k in payload}
+    if payload.get("disbursed_amount") is not None:
+        data["disbursed_amount"] = payload["disbursed_amount"]
     loan = loans_service.create_employee_loan(
         db, org_id=user.org_id, actor=user, employee_id=employee_id, data=data
     )
@@ -825,6 +828,79 @@ def api_loan_repay(
 ):
     loan = loans_service.repay_employee_loan(db, org_id=user.org_id, actor=user, loan_id=loan_id, data=payload)
     return {"id": str(loan.id), "detail": "Repayment recorded"}
+
+
+# --- YTD earnings/tax ledger ---
+
+_YTD_READ_ROLES = (Role.ADMIN, Role.HR, Role.PAYROLL, Role.AUDITOR)
+
+
+@router.get("/ytd", response_model=list[dict])
+def api_ytd_list(
+    tax_year: int | None = None,
+    employee_id: UUID | None = None,
+    currency: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(*_YTD_READ_ROLES)),
+):
+    return ytd_service.list_ytd(
+        db,
+        org_id=user.org_id,
+        tax_year=tax_year,
+        employee_id=employee_id,
+        currency=currency,
+    )
+
+
+@router.get("/ytd/summary", response_model=list[dict])
+def api_ytd_summary(
+    tax_year: int | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(*_YTD_READ_ROLES)),
+):
+    return ytd_service.ytd_summary(db, org_id=user.org_id, tax_year=tax_year)
+
+
+@router.get("/ytd/{employee_id}", response_model=list[dict])
+def api_ytd_employee(
+    employee_id: UUID,
+    tax_year: int,
+    currency: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(*_YTD_READ_ROLES)),
+):
+    return ytd_service.get_ytd(
+        db, org_id=user.org_id, employee_id=employee_id, tax_year=tax_year, currency=currency
+    )
+
+
+@router.get("/ytd/{employee_id}/annual-totals", response_model=dict)
+def api_ytd_annual_totals(
+    employee_id: UUID,
+    tax_year: int,
+    currency: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(*_YTD_READ_ROLES)),
+):
+    return ytd_service.annual_totals_for_filing(
+        db, org_id=user.org_id, employee_id=employee_id, tax_year=tax_year, currency=currency
+    )
+
+
+@router.post("/ytd/rebuild", response_model=dict)
+def api_ytd_rebuild(
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user(Role.ADMIN, Role.PAYROLL)),
+):
+    payload = payload or {}
+    tax_year = payload.get("tax_year")
+    if tax_year is not None:
+        try:
+            tax_year = int(tax_year)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("tax_year must be an integer year") from exc
+    return ytd_service.rebuild_org_ytd(db, user.org_id, tax_year=tax_year, actor=user)
 
 
 @router.get("/payroll-runs/{run_id}/payslips", response_model=list[dict])

@@ -1612,6 +1612,10 @@ def finalize_payroll_run(
     run.finalized_at = utcnow()
     db.add(run)
     db.flush()
+    # Payslips are now an immutable snapshot; accrue into the YTD ledger.
+    from . import ytd as ytd_service
+
+    ytd_service.accrue_run(db, org_id, run.id, actor=actor)
     audit_service.record(
         db,
         actor=actor,

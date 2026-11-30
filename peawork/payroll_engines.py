@@ -575,7 +575,7 @@ def united_states_filings(
                     "medicare_wages": money(context.gross),
                     "medicare_tax": money(employee_amount_of(result, "medicare")),
                 },
-                notes="Wage and Tax Statement; annual totals require a year-to-date ledger, not one payslip.",
+                notes="Wage and Tax Statement; annual totals come from the YTD ledger (peawork.services.ytd), not one payslip.",
             )
         )
         documents.append(

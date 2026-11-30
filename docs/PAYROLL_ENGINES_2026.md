@@ -62,6 +62,18 @@ These previews keep new countries usable for demos and planning without implying
 reviewed legal rates. Production payroll requires a payroll professional to
 load versioned rules for the relevant tax year.
 
+## Year-to-date earnings/tax ledger
+
+Finalizing a payroll run accrues its payslips into an org-scoped, currency-keyed
+YTD ledger (`peawork.services.ytd`, [`YTD_LEDGER.md`](YTD_LEDGER.md)). The ledger tracks
+gross, taxable/non-taxable earnings, employee tax, employee/employer
+contributions, net pay and payslip counts per employee per tax year; it is
+accrued once, is idempotent, rebuildable, and feeds annual filings (W-2, P60,
+941/940) via `/api/v1/ytd/*` and `annual_totals_for_filing`. Note this records
+annual totals; it does not yet feed actual prior-period YTD back into per-period
+statutory calculations such as Social Security wage-base ceilings, which still
+annualize the current period.
+
 ## Multi-currency payroll and FX
 
 Each payroll run has its own `currency`. Compensation is computed in the
@@ -88,7 +100,8 @@ reviewed rates for each pay date.
 
 - No jurisdiction's rates are filing-ready; all bundled numbers are planning
   defaults.
-- Year-to-date totals are not tracked: annual filings (W-2, P60, 940) describe
-  a single payslip and need a YTD ledger before real submission.
+- Annual filings source totals from the YTD earnings/tax ledger (see
+  [YTD_LEDGER.md](YTD_LEDGER.md)); a full-period view still requires the
+  finalized runs for the year to be present in the ledger.
 - Sub-national taxes, regional funds, collective agreements, tax credits and
   filing-status variants are not modelled unless expressed as custom rules.

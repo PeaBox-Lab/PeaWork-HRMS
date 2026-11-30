@@ -26,13 +26,13 @@ from ..domain import (
     PayrollRunKind,
     PayrollStatus,
 )
-from ..models import EmployeeLoan, Employee, PayrollRun
+from ..models import Employee, EmployeeLoan, PayrollRun, User
 from ..security import utcnow
 from . import audit as audit_service
 from . import fx as fx_service
 from . import policy
 from .errors import ConflictError, NotFoundError, ValidationError
-from .payroll import get_compensation
+from .payroll import get_compensation, next_payroll_number
 
 
 def _as_date(value: Any, field: str = "date") -> date:
@@ -86,6 +86,11 @@ def create_employee_loan(
     db: Session, *, org_id: UUID, actor: User, employee_id: UUID, data: dict
 ) -> EmployeeLoan:
     """Create a draft loan or advance for an employee."""
+    if isinstance(employee_id, str):
+        try:
+            employee_id = UUID(employee_id)
+        except (ValueError, AttributeError) as exc:
+            raise ValidationError("employee_id must be a valid UUID") from exc
     employee = db.get(Employee, employee_id)
     if not employee or employee.org_id != org_id:
         raise NotFoundError("Employee not found")

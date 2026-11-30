@@ -1141,6 +1141,80 @@ class PayslipLine(Base):
     payslip: Mapped[Payslip] = relationship(back_populates="lines", lazy="selectin")
 
 
+class YtdLedgerEntry(TimestampMixin, Base):
+    """Accumulated year-to-date earnings/tax totals per employee, year and currency.
+
+    Materialized from immutable payslips of finalized/paid payroll runs so annual
+    filings (W-2, P60, 941/940, ...) can read a single ledger row instead of
+    re-aggregating payslips. Organisation-scoped; currency-keyed; rebuildable.
+    """
+
+    __tablename__ = "ytd_ledger_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "org_id", "employee_id", "tax_year", "currency",
+            name="uq_ytd_org_employee_year_currency",
+        ),
+        Index("ix_ytd_org_employee", "org_id", "employee_id"),
+        Index("ix_ytd_org_year", "org_id", "tax_year"),
+    )
+
+    id: Mapped[UUID] = uuid_pk()
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(3), default="INR", server_default="INR", nullable=False
+    )
+    gross_earnings: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    taxable_earnings: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    non_taxable_earnings: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    total_deductions: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    employee_tax: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    employee_contributions: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    employer_contributions: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    net_pay: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    payslip_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+
+class YtdLedgerAccrual(Base):
+    """Marker recording that a payroll run's payslips were accrued into the YTD ledger."""
+
+    __tablename__ = "ytd_ledger_accruals"
+
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("payroll_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    accrued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class BankAccount(TimestampMixin, Base):
     """Employee bank account for salary disbursement."""
 

@@ -26,6 +26,12 @@
   `off_cycle`). Disbursement creates an off-cycle run whose payslip records the
   disbursed amount; repayments reduce the outstanding balance. Admin API
   endpoints `/api/v1/loans`, `/api/v1/loans/{id}/disburse`, `/api/v1/loans/{id}/repay`.
+- Added a YTD earnings/tax ledger (`ytd_ledger_entries`): org-scoped,
+  currency-keyed accumulated totals per employee/tax-year built from immutable
+  finalized/paid payslips, accrued once at finalize, idempotent, rebuildable
+  (`POST /api/v1/ytd/rebuild`). Read API `/api/v1/ytd`, `/api/v1/ytd/summary`,
+  `/api/v1/ytd/{employee_id}`, `/api/v1/ytd/{employee_id}/annual-totals` for
+  annual statutory filings. See `docs/YTD_LEDGER.md`.
 
 ## 2.2.0 - Full HRMS module expansion
 - Added 27 declarative, org-scoped modules covering ATS, onboarding, assets,
